@@ -44,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import com.example.tems.Tems.client.CbmApiClient;
 import com.example.tems.Tems.client.CbmUssdRelayClient;
 import com.example.tems.Tems.cbm.CbmElectionFlow;
+import com.example.tems.Tems.cbm.CbmSurveyFlow;
 import com.example.tems.Tems.client.SmsSendRequest;
 import com.example.tems.Tems.model.CacRegistration;
 import com.example.tems.Tems.model.CbmRegistration;
@@ -69,6 +70,7 @@ import com.example.tems.Tems.nde.NdeFlow;
 import com.example.tems.Tems.service.NdeRegistrationService;
 import com.example.tems.Tems.service.NdeJobMatchService;
 import com.example.tems.Tems.service.CbmElectionSupervisorService;
+import com.example.tems.Tems.service.CbmSurveyService;
 
 
 
@@ -267,7 +269,8 @@ public class ussdcontroller {
             "ndeRegType", "ndeRegStep", "ndeA0", "ndeA1", "ndeA2", "ndeA3", "ndeA4",
             "cbmElection", "cbmEsStep", "cbmEsCheck", "cbmEsMStatus",
             "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5",
-            "cbmEsInType", "cbmEsInText"
+            "cbmEsInType", "cbmEsInText",
+            "cbmSurvey", "cbmSvForm", "cbmSvN", "cbmSvPos", "cbmSvAns"
         };
 
         // FFS registration keys can be added here if needed
@@ -289,6 +292,27 @@ public class ussdcontroller {
     private CbmElectionSupervisorService cbmElectionSupervisors;
 
     private final CbmElectionFlow cbmElectionFlow = new CbmElectionFlow(() -> cbmElectionSupervisors);
+
+    // CBM Questionnaire & Survey (CBM menu option 8). Null when the controller is built by hand in a unit test.
+    @Autowired(required = false)
+    private CbmSurveyService cbmSurveys;
+
+    private final CbmSurveyFlow cbmSurveyFlow = new CbmSurveyFlow(() -> cbmSurveys);
+
+    private CbmSurveyFlow.Session cbmSurveySession(String phone) {
+        return new CbmSurveyFlow.Session() {
+            @Override public String get(String key) {
+                Object value = retrieveFromSession(phone, key);
+                return value == null ? null : String.valueOf(value);
+            }
+            @Override public void set(String key, String value) {
+                saveToSession(phone, key, value);
+            }
+            @Override public String phone() {
+                return phone;
+            }
+        };
+    }
 
     private CbmElectionFlow.Session cbmElectionSession(String phone) {
         return new CbmElectionFlow.Session() {
@@ -342,7 +366,7 @@ public class ussdcontroller {
             "5. Contacts\n" +
             "6. News/Updates\n" +
             "7. Election Results\n" +
-            "8. Language\n" +
+            "8. Survey\n" +
             "9. Exit";
     }
 
@@ -636,7 +660,22 @@ public class ussdcontroller {
                 }
                 return electionReply;
             }
+            case "survey": {
+                CbmSurveyFlow.Session surveySession = cbmSurveySession(phone);
+                if (surveySession.get(CbmSurveyFlow.FLOW_KEY) == null) {
+                    // the survey session was reset (a new dial): do not restart it from a stale CBM state
+                    saveToSession(phone, "cbmFlow", "main_menu");
+                    return showCBMMenu();
+                }
+                String surveyReply = cbmSurveyFlow.handle(surveySession, input);
+                if (CbmSurveyFlow.BACK_TO_CBM.equals(surveyReply)) {
+                    saveToSession(phone, "cbmFlow", "main_menu");
+                    return showCBMMenu();
+                }
+                return surveyReply;
+            }
             case "language":
+                // no longer on the menu (option 8 is now Survey); kept so a session that was already on it still works
                 // placeholder until the language options are decided; any key returns to the CBM menu
                 saveToSession(phone, "cbmFlow", "main_menu");
                 return showCBMMenu();
@@ -957,8 +996,8 @@ public class ussdcontroller {
                 return cbmElectionFlow.start(cbmElectionSession(phone));
 
             case "8":
-                saveToSession(phone, "cbmFlow", "language");
-                return "CON LANGUAGE\n\nLanguage options are coming soon.\n\n0. Back";
+                saveToSession(phone, "cbmFlow", "survey");
+                return cbmSurveyFlow.start(cbmSurveySession(phone));
 
             case "9":
             case "0":
