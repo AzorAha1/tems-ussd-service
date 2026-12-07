@@ -3,9 +3,14 @@ package com.example.tems.Tems.service;
 import com.example.tems.Tems.cbm.CbmElectionFlow;
 import com.example.tems.Tems.client.CbmApiClient;
 import com.example.tems.Tems.model.CbmElectionIncident;
+import com.example.tems.Tems.model.CbmElectionObservation;
+import com.example.tems.Tems.model.CbmElectionResult;
 import com.example.tems.Tems.model.CbmElectionSupervisor;
 import com.example.tems.Tems.repository.CbmElectionIncidentRepository;
+import com.example.tems.Tems.repository.CbmElectionObservationRepository;
+import com.example.tems.Tems.repository.CbmElectionResultRepository;
 import com.example.tems.Tems.repository.CbmElectionSupervisorRepository;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,27 +18,39 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Saves and looks up CBM polling-unit supervisors for the USSD flow (CbmElectionFlow), and asks CBM whether a City Boy
- * Registration ID exists. Reference numbers are built from the row's id, so they are unique without any extra counter:
- * CBM-SV1001, CBM-SV1002 ...
+ * Saves and looks up CBM polling-unit supervisors, their incident reports and election day observations for the USSD
+ * flow (CbmElectionFlow), reads the published election results, and asks CBM whether a City Boy Registration ID
+ * exists. Reference numbers are built from the row's id, so they are unique without any extra counter:
+ * CBM-SV1001 (supervisor), CBM-INC1001 (incident), CBM-OBS1001 (observation).
  */
 @Service
 public class CbmElectionSupervisorService implements CbmElectionFlow.Store {
     private final CbmElectionSupervisorRepository repository;
     private final CbmApiClient cbmApiClient;
     private final CbmElectionIncidentRepository incidentRepository;
+    private final CbmElectionObservationRepository observationRepository;
+    private final CbmElectionResultRepository resultRepository;
 
     /** Without an incident repository (as built in older tests), saving an incident fails instead of guessing. */
     public CbmElectionSupervisorService(CbmElectionSupervisorRepository repository, CbmApiClient cbmApiClient) {
-        this(repository, cbmApiClient, null);
+        this(repository, cbmApiClient, null, null, null);
+    }
+
+    public CbmElectionSupervisorService(CbmElectionSupervisorRepository repository, CbmApiClient cbmApiClient,
+                                        CbmElectionIncidentRepository incidentRepository) {
+        this(repository, cbmApiClient, incidentRepository, null, null);
     }
 
     @Autowired
     public CbmElectionSupervisorService(CbmElectionSupervisorRepository repository, CbmApiClient cbmApiClient,
-                                        CbmElectionIncidentRepository incidentRepository) {
+                                        CbmElectionIncidentRepository incidentRepository,
+                                        CbmElectionObservationRepository observationRepository,
+                                        CbmElectionResultRepository resultRepository) {
         this.repository = repository;
         this.cbmApiClient = cbmApiClient;
         this.incidentRepository = incidentRepository;
+        this.observationRepository = observationRepository;
+        this.resultRepository = resultRepository;
     }
 
     /** Saves the registration and returns its reference. Both writes happen in one transaction. */
@@ -84,6 +101,78 @@ public class CbmElectionSupervisorService implements CbmElectionFlow.Store {
         saved.setReference(reference);
         incidentRepository.save(saved);
         return reference;
+    }
+
+    /** Saves an election day observation and returns its reference (CBM-OBS1001 ...). Both writes are one transaction. */
+    @Override
+    @Transactional
+    public String saveObservation(CbmElectionFlow.Observation observation) {
+        if (observationRepository == null) throw new IllegalStateException("observation repository is not available");
+        CbmElectionObservation entity = new CbmElectionObservation();
+        entity.setPhoneNumber(observation.phone());
+        entity.setSupervisorReference(observation.supervisorReference());
+        entity.setSupervisorName(observation.supervisorName());
+        entity.setMemberCheck(observation.memberCheck());
+        entity.setState(observation.state());
+        entity.setLga(observation.lga());
+        entity.setWard(observation.ward());
+        entity.setPuCode(observation.puCode());
+        entity.setObservationType(observation.type());
+        entity.setObservationValue(observation.value());
+        entity.setStatus(CbmElectionFlow.OBSERVATION_NEW);
+        entity.setCreatedAt(observation.createdAt());
+
+        CbmElectionObservation saved = observationRepository.save(entity);
+        String reference = "CBM-OBS" + (1000 + saved.getId());
+        saved.setReference(reference);
+        observationRepository.save(saved);
+        return reference;
+    }
+
+    /** The newest published result for an election type (PRESIDENTIAL ...), or null if there is none. */
+    @Override
+    @Transactional(readOnly = true)
+    public CbmElectionFlow.PublishedResult publishedResult(String electionType) {
+        if (resultRepository == null || electionType == null) return null;
+        CbmElectionResult newest = null;
+        for (CbmElectionResult row : resultRepository
+                .findByElectionTypeIgnoreCaseAndPublishedTrue(electionType.trim().toUpperCase(Locale.ROOT))) {
+            if (row.getTitle() == null || row.getTitle().isBlank()) continue;
+            if (newest == null || row.getId() > newest.getId()) newest = row;
+        }
+        return newest == null ? null : new CbmElectionFlow.PublishedResult(newest.getTitle(), newest.getDetails());
+    }
+
+    /**
+     * A submission (registration, incident report or observation) looked up by its reference. It is only found when it
+     * was sent from this phone number, so a reference alone does not show anyone else's submission.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public CbmElectionFlow.Submission findSubmission(String phone, String reference) {
+        if (phone == null || reference == null) return null;
+        String ref = reference.trim().toUpperCase(Locale.ROOT);
+        if (ref.startsWith("CBM-SV")) {
+            return repository.findByPhoneNumber(phone).filter(e -> ref.equals(e.getReference()))
+                .map(e -> new CbmElectionFlow.Submission(CbmElectionFlow.KIND_REGISTRATION, e.getReference(),
+                    e.getStatus(), e.getCreatedAt()))
+                .orElse(null);
+        }
+        if (ref.startsWith("CBM-INC")) {
+            if (incidentRepository == null) return null;
+            return incidentRepository.findByReferenceAndPhoneNumber(ref, phone)
+                .map(e -> new CbmElectionFlow.Submission(CbmElectionFlow.KIND_INCIDENT, e.getReference(),
+                    e.getStatus(), e.getCreatedAt()))
+                .orElse(null);
+        }
+        if (ref.startsWith("CBM-OBS")) {
+            if (observationRepository == null) return null;
+            return observationRepository.findByReferenceAndPhoneNumber(ref, phone)
+                .map(e -> new CbmElectionFlow.Submission(CbmElectionFlow.KIND_OBSERVATION, e.getReference(),
+                    e.getStatus(), e.getCreatedAt()))
+                .orElse(null);
+        }
+        return null;
     }
 
     /** The supervisor registered from this phone number, or null. */

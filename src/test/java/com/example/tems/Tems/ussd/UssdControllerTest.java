@@ -165,13 +165,23 @@ class UssdControllerTest {
         assertTrue(menu.contains("CITY BOY MOVEMENT"));
         assertTrue(menu.length() <= 150, menu.length() + " characters: " + menu);
     }
-    // CBM menu: 9 opens City Boy Activities and 0 exits. No activities service is wired in this test, so a list says
-    // the service is unavailable, which also proves the menus work without a database.
-    @Test void cbmMenuNineOpensActivitiesAndBackReturnsToTheCbmMenu() throws Exception {
+    // CBM menu: 6 is Updates & Activities (news was removed and Activities was merged into it). No activities service
+    // is wired in this test, so a list says the service is unavailable, which also proves the menus work without a
+    // database.
+    @Test void cbmMenuIsShortAndHasNoNewsOrSeparateActivities() throws Exception {
+        String menu = hml("7447*1", "menu1");
+        assertTrue(menu.contains("1. Join the Movement"), menu);
+        assertTrue(menu.contains("6. Updates & Activities"), menu);
+        assertTrue(menu.contains("7. Elections") && menu.contains("8. Survey"), menu);
+        assertFalse(menu.contains("News"), menu);
+        assertFalse(menu.contains("9."), menu);
+        assertTrue(menu.length() <= 144, menu.length() + " characters: " + menu);
+    }
+
+    @Test void cbmMenuSixOpensUpdatesAndActivitiesAndBackReturnsToTheCbmMenu() throws Exception {
         gateway.setInputMode(UssdGatewayProperties.InputMode.CUMULATIVE);
-        String menu = hml("7447*1", "act1");
-        assertTrue(menu.contains("9. Activities") && menu.contains("0. Exit"), menu);
-        String activities = hml("9", "act1");
+        hml("7447*1", "act1");
+        String activities = hml("6", "act1");
         assertTrue(activities.contains("1. Nationwide Tours") && activities.contains("5. Community & Humanitarian"), activities);
         assertTrue(activities.length() <= 150, activities.length() + " characters: " + activities);
         assertTrue(hml("1", "act1").contains("NATIONWIDE TOURS"));
@@ -179,13 +189,39 @@ class UssdControllerTest {
         assertTrue(hml("3", "act1").contains("Service unavailable"));
         assertTrue(hml("0", "act1").contains("1. Nationwide Tours"));
         String back = hml("0", "act1");
-        assertTrue(back.contains("CITY BOY MOVEMENT") && back.contains("9. Activities"), back);
+        assertTrue(back.contains("CITY BOY MOVEMENT") && back.contains("6. Updates & Activities"), back);
     }
 
-    @Test void cbmMenuZeroExits() throws Exception {
+    @Test void cbmMenuZeroExitsAndTheOldActivitiesNumberNoLongerDoes() throws Exception {
         gateway.setInputMode(UssdGatewayProperties.InputMode.CUMULATIVE);
         assertTrue(hml("7447*1", "exit1").contains("CITY BOY MOVEMENT"));
+        String nine = hml("9", "exit1");   // not on the menu any more: the menu is shown again
+        assertTrue(nine.contains("CITY BOY MOVEMENT") && nine.startsWith("CON"), nine);
         assertTrue(hml("0", "exit1").contains("Thank you for using City Boy Movement"));
+    }
+
+    // CBM menu 7: the election menu. Guidelines and Election Results work without a database; the pages that need one
+    // say the service is unavailable.
+    @Test void cbmMenuSevenOpensTheElectionMenuAndEverySubMenuBacksOutToTheCbmMenu() throws Exception {
+        gateway.setInputMode(UssdGatewayProperties.InputMode.CUMULATIVE);
+        hml("7447*1", "el1");
+        String menu = hml("7", "el1");
+        assertTrue(menu.contains("ELECTION RESULT COLLECTION") && menu.contains("1. Authorized Access"), menu);
+        assertTrue(menu.length() <= 144, menu.length() + " characters: " + menu);
+        assertTrue(hml("6", "el1").contains("GUIDELINES"));
+        assertTrue(hml("6", "el1").contains("INEC Contact Information"));
+        assertTrue(hml("0", "el1").contains("GUIDELINES"));
+        assertTrue(hml("0", "el1").contains("ELECTION RESULT COLLECTION"));
+        assertTrue(hml("4", "el1").contains("ELECTION RESULTS"));
+        assertTrue(hml("1", "el1").contains("inecelectionresults.ng"));
+        assertTrue(hml("0", "el1").contains("ELECTION RESULTS"));
+        assertTrue(hml("0", "el1").contains("ELECTION RESULT COLLECTION"));
+        assertTrue(hml("1", "el1").contains("AUTHORIZED ACCESS REGISTRATION"));
+        assertTrue(hml("2", "el1").contains("Service unavailable"));
+        assertTrue(hml("0", "el1").contains("AUTHORIZED ACCESS REGISTRATION"));
+        assertTrue(hml("0", "el1").contains("ELECTION RESULT COLLECTION"));
+        String back = hml("0", "el1");
+        assertTrue(back.contains("CITY BOY MOVEMENT") && back.contains("7. Elections"), back);
     }
 
     @Test void hmlElevenPrefixWorksLikeOneHundred() throws Exception {

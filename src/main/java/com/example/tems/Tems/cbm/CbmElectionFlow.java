@@ -1,6 +1,7 @@
 package com.example.tems.Tems.cbm;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -8,25 +9,31 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * City Boy Movement "Election Results Collection" module on *7447#, built one phase at a time. It is reached from the
- * CBM main menu (option 7).
+ * City Boy Movement "Election Result Collection" module on *7447#. It is reached from the CBM main menu (option 7).
  *
- * PHASE 1 (this version): the Election Results menu, and "Authorised Access Registration" - a polling-unit supervisor
- *          registers with name, City Boy Registration ID, state, LGA, ward and polling unit code. The registration is
- *          saved as PENDING; CBM authorises it by changing the status in the database. "Send Result" and
- *          "Report Incident" check that the caller is an AUTHORISED supervisor.
- * PHASE 2: Send Result - not built yet; an authorised supervisor sees "not open yet".
- * PHASE 3: Report Incident - an authorised supervisor picks the kind of incident, describes it, confirms, and gets a
- *          reference (CBM-INC1001). It is saved with the polling unit they registered. The kinds are INCIDENT_TYPES.
+ *   1. Authorized Access      Register as a polling-unit supervisor (saved as PENDING; CBM authorizes it by changing the
+ *                             status in the database), or check the authorization status.
+ *   2. Observations           An AUTHORIZED supervisor reports election day times (arrival of materials and officials,
+ *                             start of accreditation and voting, end of voting) or another observation.
+ *   3. Report Incident        An AUTHORIZED supervisor picks the kind of incident, describes it, confirms, and gets a
+ *                             reference (CBM-INC1001). The kinds are INCIDENT_TYPES.
+ *   4. Election Results       Officially published results CBM has entered for an election type, or a pointer to INEC's
+ *                             IReV result portal when there are none.
+ *   5. Check Status           Enter a reference number (CBM-SV..., CBM-INC..., CBM-OBS...) to see its status. Only
+ *                             submissions sent from the caller's own phone number are found.
+ *   6. Guidelines             Short reporting guidelines, and INEC's contact details.
  *
  * This class keeps no state of its own. The user's position and answers live in the caller's session (the controller's
- * Redis session, per phone number), and supervisors are saved through the Store, so the class has no dependency on
- * Spring or the database and can be tested on its own.
+ * Redis session, per phone number), and everything saved or read comes through the Store, so the class has no
+ * dependency on Spring or the database and can be tested on its own.
  *
- * Every screen stays under about 170 visible characters, because a USSD screen is cut off at roughly 160 to 182
- * characters depending on the network.
+ * Every screen is held to about 140 visible characters (a notice such as "Invalid." comes on top), because a USSD
+ * screen is cut off at roughly 160 to 182 characters depending on the network. That is why the menu lines are shorter
+ * than the full names: each sub-menu's heading carries the full name.
  */
 public final class CbmElectionFlow {
     private static final Logger LOG = Logger.getLogger(CbmElectionFlow.class.getName());
@@ -49,6 +56,12 @@ public final class CbmElectionFlow {
         MemberCheck checkMember(String memberId);
         /** Saves an incident report and returns its reference (for example CBM-INC1001). */
         String saveIncident(Incident incident);
+        /** Saves an election day observation and returns its reference (for example CBM-OBS1001). */
+        String saveObservation(Observation observation);
+        /** The newest published result for an election type (a code from ELECTION_TYPES), or null if there is none. */
+        PublishedResult publishedResult(String electionType);
+        /** A submission with this reference, only if it was sent from this phone number; otherwise null. */
+        Submission findSubmission(String phone, String reference);
     }
 
     /** CBM's answer about a registration ID. {@code status} is CBM's own member status text, if it gave one. */
@@ -63,6 +76,21 @@ public final class CbmElectionFlow {
     public record Incident(String phone, String supervisorReference, String supervisorName, String memberCheck,
                            String state, String lga, String ward, String puCode,
                            String type, String description, LocalDateTime createdAt) {}
+
+    /** An election day observation as the flow hands it to the Store: the supervisor's details are copied in. */
+    public record Observation(String phone, String supervisorReference, String supervisorName, String memberCheck,
+                              String state, String lga, String ward, String puCode,
+                              String type, String value, LocalDateTime createdAt) {}
+
+    /** A result CBM has published: a heading line and the text. */
+    public record PublishedResult(String title, String details) {}
+
+    /** What the Store knows about a submission: its kind (KIND_...), reference, stored status and date. */
+    public record Submission(String kind, String reference, String status, LocalDateTime createdAt) {}
+
+    public static final String KIND_REGISTRATION = "REGISTRATION";
+    public static final String KIND_INCIDENT = "INCIDENT";
+    public static final String KIND_OBSERVATION = "OBSERVATION";
 
     /** Returned by handle() when the user backs out of the election menu. The caller then shows the CBM main menu. */
     public static final String BACK_TO_CBM = "@CBM_MENU";
@@ -83,13 +111,24 @@ public final class CbmElectionFlow {
     /** The incident type and description being reported. */
     static final String INC_TYPE_KEY = "cbmEsInType";
     static final String INC_TEXT_KEY = "cbmEsInText";
+    /** Status of a newly saved observation. */
+    public static final String OBSERVATION_NEW = "NEW";
+    /** The observation being reported: the index in OBSERVATION_TYPES, and the time or text typed. */
+    static final String OBS_TYPE_KEY = "cbmEsObType";
+    static final String OBS_VALUE_KEY = "cbmEsObVal";
+    /** A long text on screen (a result or a guideline): what it is, and the page. */
+    static final String TEXT_SRC_KEY = "cbmEsTxSrc";
+    static final String TEXT_PAGE_KEY = "cbmEsTxPg";
+    /** Where "any key" goes after a one-screen message. */
+    static final String BACK_KEY = "cbmEsBack";
     /** Status of a newly saved incident report. */
     public static final String INCIDENT_NEW = "NEW";
     /** Answers to the registration questions, by position. */
     static final String[] ANSWER_KEYS = {"cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5"};
     /** Every key this flow uses, so the caller can register them for session extension and reset. */
     public static final String[] SESSION_KEYS = {FLOW_KEY, STEP_KEY, CHECK_KEY, MEMBER_STATUS_KEY,
-        "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5", INC_TYPE_KEY, INC_TEXT_KEY};
+        "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5", INC_TYPE_KEY, INC_TEXT_KEY,
+        OBS_TYPE_KEY, OBS_VALUE_KEY, TEXT_SRC_KEY, TEXT_PAGE_KEY, BACK_KEY};
 
     private static final String S_MENU = "menu";
     private static final String S_INFO = "info";
@@ -99,6 +138,14 @@ public final class CbmElectionFlow {
     private static final String S_INC_TYPE = "inc_type";
     private static final String S_INC_TEXT = "inc_text";
     private static final String S_INC_CONFIRM = "inc_confirm";
+    private static final String S_ACCESS = "access";
+    private static final String S_OBS_TYPE = "obs_type";
+    private static final String S_OBS_VALUE = "obs_value";
+    private static final String S_OBS_CONFIRM = "obs_confirm";
+    private static final String S_RESULTS = "results";
+    private static final String S_GUIDES = "guides";
+    private static final String S_TEXT = "text";
+    private static final String S_STATUS = "status";
 
     private static final String UNAVAILABLE = "Service unavailable. Please try again later.";
 
@@ -167,9 +214,19 @@ public final class CbmElectionFlow {
         if (state == null) return start(s);
         switch (state) {
             case S_MENU:     return handleMenu(s, choice);
-            case S_INFO:     // a one-screen message: any key returns to the election menu
-                s.set(FLOW_KEY, S_MENU);
-                return menu(null);
+            case S_INFO: {   // a one-screen message: any key goes back to where BACK_KEY says (default: the menu)
+                String target = s.get(BACK_KEY);
+                s.set(BACK_KEY, null);
+                return backTo(s, target);
+            }
+            case S_ACCESS:      return handleAccess(s, choice);
+            case S_OBS_TYPE:    return handleObservationType(s, choice);
+            case S_OBS_VALUE:   return handleObservationValue(s, choice);
+            case S_OBS_CONFIRM: return handleObservationConfirm(s, choice);
+            case S_RESULTS:     return handleResultsMenu(s, choice);
+            case S_GUIDES:      return handleGuidesMenu(s, choice);
+            case S_TEXT:        return handleText(s, choice);
+            case S_STATUS:      return handleStatus(s, choice);
             case S_REGISTER: return handleRegister(s, choice);
             case S_ID_CHECK: return handleIdCheck(s, choice);
             case S_CONFIRM:  return handleConfirm(s, choice);
@@ -184,34 +241,57 @@ public final class CbmElectionFlow {
 
     private String menu(String notice) {
         return "CON " + (notice == null ? "" : notice + "\n")
-            + "ELECTION RESULTS COLLECTION\n\n"
-            + "1. Authorised Access Registration\n"
-            + "2. Send Result\n"
+            + "ELECTION RESULT COLLECTION\n"
+            + "1. Authorized Access\n"
+            + "2. Observations\n"
             + "3. Report Incident\n"
-            + "4. Back";
+            + "4. Election Results\n"
+            + "5. Check Status\n"
+            + "6. Guidelines\n"
+            + "0. Back";
     }
 
     private String handleMenu(Session s, String choice) {
         switch (choice) {
-            case "1": return startRegistration(s);
-            case "2": return gate(s, "Send Result",
-                supervisor -> info(s, "Your access is authorised.\nSend Result is not open yet."));
+            case "1": return accessMenu(s, null);
+            case "2": return gate(s, "Observations", supervisor -> startObservation(s));
             case "3": return gate(s, "Report Incident", supervisor -> startIncident(s));
-            case "4":
+            case "4": return resultsMenu(s, null);
+            case "5": return statusPrompt(s, null);
+            case "6": return guidesMenu(s, null);
             case "0":
+            case "7":   // the number the Back line had in the outline; the screen shows 0
                 clear(s);
                 return BACK_TO_CBM;
             default:
-                return menu("Invalid choice.");
+                return menu("Invalid.");
         }
     }
 
+    private String showMenu(Session s) {
+        s.set(FLOW_KEY, S_MENU);
+        return menu(null);
+    }
+
+    /** A one-screen message; any key afterwards returns to the election menu. */
     private String info(Session s, String text) {
+        return info(s, text, "menu");
+    }
+
+    /** A one-screen message; any key afterwards goes to {@code backTarget} ("menu", "access" or "status"). */
+    private String info(Session s, String text, String backTarget) {
         s.set(FLOW_KEY, S_INFO);
+        s.set(BACK_KEY, backTarget);
         return "CON " + text + "\n\n0. Back";
     }
 
-    // ---- who may use Send Result and Report Incident ----
+    private String backTo(Session s, String target) {
+        if ("access".equals(target)) return accessMenu(s, null);
+        if ("status".equals(target)) return statusPrompt(s, null);
+        return showMenu(s);
+    }
+
+    // ---- who may use Observations and Report Incident ----
 
     private record Lookup(boolean available, Supervisor supervisor) {}
 
@@ -226,22 +306,22 @@ public final class CbmElectionFlow {
         }
     }
 
-    /** Only an AUTHORISED supervisor gets past here; what they then see is up to {@code whenAuthorised}. */
+    /** Only an AUTHORIZED supervisor gets past here; what they then see is up to {@code whenAuthorised}. */
     private String gate(Session s, String label, Function<Supervisor, String> whenAuthorised) {
         Lookup found = lookup(s);
         if (!found.available()) return info(s, UNAVAILABLE);
         Supervisor supervisor = found.supervisor();
         if (supervisor == null) {
-            return info(s, label + " is for authorised supervisors.\nRegister first under Authorised Access Registration.");
+            return info(s, label + " is for authorized supervisors.\nRegister first under Authorized Access.");
         }
         String status = supervisor.status() == null ? "" : supervisor.status();
         switch (status) {
             case STATUS_AUTHORISED:
                 return whenAuthorised.apply(supervisor);
             case STATUS_REJECTED:
-                return info(s, label + " is for authorised supervisors.\nYour access was not authorised. Contact CBM.");
+                return info(s, label + " is for authorized supervisors.\nYour access was not authorized. Contact CBM.");
             default:
-                return info(s, label + " is for authorised supervisors.\nYour access is pending authorisation.\nRef: "
+                return info(s, label + " is for authorized supervisors.\nYour access is pending authorization.\nRef: "
                     + supervisor.reference());
         }
     }
@@ -250,8 +330,7 @@ public final class CbmElectionFlow {
 
     /** The kinds of incident on the menu. To change the menu, change this list; keep each label short. */
     static final List<String> INCIDENT_TYPES = List.of(
-        "Violence/threat", "Vote buying", "Ballot snatching", "No/late materials",
-        "BVAS/IReV fault", "Result tampering", "Other");
+        "Violence/Threat", "Ballot Snatching", "No/Late Materials", "BVAS Fault", "IReV Fault", "Other Incidents");
 
     private static final int INCIDENT_MIN_CHARS = 5;
     private static final int INCIDENT_MAX_CHARS = 120;
@@ -268,7 +347,8 @@ public final class CbmElectionFlow {
 
     private String incidentTextPrompt(String notice) {
         return "CON " + (notice == null ? "" : notice + "\n")
-            + "Describe what happened\n(" + INCIDENT_MIN_CHARS + " to " + INCIDENT_MAX_CHARS + " characters):\n\n0. Back";
+            + "Describe what happened\n(" + INCIDENT_MIN_CHARS + " to " + INCIDENT_MAX_CHARS + " characters).\n"
+            + "In immediate danger? Alert the authorities (112) first.\n\n0. Back";
     }
 
     private String incidentConfirmScreen(Session s, String notice) {
@@ -290,7 +370,7 @@ public final class CbmElectionFlow {
     }
 
     private String handleIncidentType(Session s, String choice) {
-        if (choice.equals("0")) {   // back to the election menu
+        if (choice.equals("0") || choice.equals("7")) {   // back to the election menu (7 is the number in the outline)
             clearIncident(s);
             s.set(FLOW_KEY, S_MENU);
             return menu(null);
@@ -348,7 +428,7 @@ public final class CbmElectionFlow {
         Supervisor supervisor = found.supervisor();
         if (supervisor == null || !STATUS_AUTHORISED.equals(supervisor.status())) {
             clear(s);
-            return "END Your access is no longer authorised.\nContact CBM.";
+            return "END Your access is no longer authorized.\nContact CBM.";
         }
         Incident draft = new Incident(s.phone(), supervisor.reference(), supervisor.fullName(), supervisor.memberCheck(),
             supervisor.state(), supervisor.lga(), supervisor.ward(), supervisor.puCode(),
@@ -357,7 +437,7 @@ public final class CbmElectionFlow {
         if (reference == null) return incidentConfirmScreen(s, "Not saved. Try again.");
         clear(s);
         return "END Incident received.\n\nRef: " + reference + "\nPU: " + supervisor.puCode()
-            + "\n\nCBM will review it.\nEmergency? Call 112.";
+            + "\n\nCBM will review it.\nImmediate danger? Alert the authorities (112).";
     }
 
     private String saveIncident(Incident draft) {
@@ -378,15 +458,418 @@ public final class CbmElectionFlow {
         return v.matches(".*\\p{L}{2}.*") ? v : null;   // "12345" and "....." are not descriptions
     }
 
-    // ---- Authorised Access Registration ----
+    // ---- Authorized Access: register, or check the status ----
+
+    private String accessMenu(Session s, String notice) {
+        s.set(FLOW_KEY, S_ACCESS);
+        return "CON " + (notice == null ? "" : notice + "\n")
+            + "AUTHORIZED ACCESS REGISTRATION\n"
+            + "1. Register\n"
+            + "2. Check Authorization Status\n"
+            + "0. Back\n\n"
+            + "Access subject to appropriate electoral authorization.";
+    }
+
+    private String handleAccess(Session s, String choice) {
+        switch (choice) {
+            case "1": return startRegistration(s);
+            case "2": return authorizationStatus(s);
+            case "0":
+            case "3":   // the number the Back line had in the outline; the screen shows 0
+                return showMenu(s);
+            default:
+                return accessMenu(s, "Invalid.");
+        }
+    }
+
+    private String authorizationStatus(Session s) {
+        Lookup found = lookup(s);
+        if (!found.available()) return info(s, UNAVAILABLE, "access");
+        Supervisor supervisor = found.supervisor();
+        if (supervisor == null) {
+            return info(s, "No registration found for this phone number.\nChoose Register to apply.", "access");
+        }
+        String status = supervisor.status() == null ? "" : supervisor.status();
+        String next = STATUS_AUTHORISED.equals(status) ? ""
+            : STATUS_REJECTED.equals(status) ? "\n\nContact CBM."
+            : "\n\nCBM will confirm your access.";
+        return info(s, "Ref: " + supervisor.reference() + "\nStatus: " + statusLabel(status) + next, "access");
+    }
+
+    // ---- Observations (election day times and notes) ----
+
+    /** One kind of observation. {@code label} is what is stored; {@code listLabel} is the short line on the menu. */
+    record ObservationType(String label, String listLabel, boolean isTime, String prompt) {}
+
+    /** The observations on the menu. To change the menu, change this list; keep each list label short. */
+    static final List<ObservationType> OBSERVATION_TYPES = List.of(
+        new ObservationType("Arrival of Materials", "Materials Arrival", true, "Time of Arrival of Materials"),
+        new ObservationType("Arrival of Electoral Officials", "Officials Arrival", true, "Time of Arrival of Officials"),
+        new ObservationType("Commencement of Accreditation", "Accreditation Start", true, "Time Accreditation Started"),
+        new ObservationType("Commencement of Voting", "Voting Start", true, "Time Voting Started"),
+        new ObservationType("Close of Voting", "Voting End", true, "Time Voting Ended"),
+        new ObservationType("Other Observations", "Other", false, "Other Observations"));
+
+    private String observationTypeScreen(String notice) {
+        StringBuilder screen = new StringBuilder("CON ");
+        if (notice != null) screen.append(notice).append('\n');
+        screen.append("ELECTION DAY OBSERVATIONS");
+        for (int i = 0; i < OBSERVATION_TYPES.size(); i++) {
+            screen.append('\n').append(i + 1).append(". ").append(OBSERVATION_TYPES.get(i).listLabel());
+        }
+        return screen.append("\n0. Back").toString();
+    }
+
+    private String observationValuePrompt(Session s, String notice) {
+        ObservationType type = observationType(s);
+        String ask = type.isTime()
+            ? type.prompt() + "\n(24-hour, e.g. 0830, or 8:30am):"
+            : "Describe the observation\n(" + INCIDENT_MIN_CHARS + " to " + INCIDENT_MAX_CHARS + " characters):";
+        return "CON " + (notice == null ? "" : notice + "\n") + ask + "\n\n0. Back";
+    }
+
+    private String observationConfirmScreen(Session s, String notice) {
+        ObservationType type = observationType(s);
+        String value = s.get(OBS_VALUE_KEY);
+        return "CON " + (notice == null ? "Confirm observation:" : notice)
+            + "\n" + shorten(type.label(), 30)
+            + "\n" + shorten(value, 70)
+            + "\n\n1. Submit\n2. Start again\n0. Back";
+    }
+
+    /** The observation type in the session, or the last one if the session is damaged (callers check first). */
+    private ObservationType observationType(Session s) {
+        int index = parseStep(s.get(OBS_TYPE_KEY));
+        return OBSERVATION_TYPES.get(index >= 0 && index < OBSERVATION_TYPES.size() ? index : 0);
+    }
+
+    private boolean observationStateOk(Session s) {
+        int index = parseStep(s.get(OBS_TYPE_KEY));
+        return index >= 0 && index < OBSERVATION_TYPES.size();
+    }
+
+    private void clearObservation(Session s) {
+        s.set(OBS_TYPE_KEY, null);
+        s.set(OBS_VALUE_KEY, null);
+    }
+
+    private String startObservation(Session s) {
+        clearObservation(s);
+        s.set(FLOW_KEY, S_OBS_TYPE);
+        return observationTypeScreen(null);
+    }
+
+    private String handleObservationType(Session s, String choice) {
+        if (choice.equals("0") || choice.equals("7")) {   // back to the election menu
+            clearObservation(s);
+            return showMenu(s);
+        }
+        if (!choice.matches("^[1-9]$") || Integer.parseInt(choice) > OBSERVATION_TYPES.size()) {
+            return observationTypeScreen("Invalid.");
+        }
+        s.set(OBS_TYPE_KEY, String.valueOf(Integer.parseInt(choice) - 1));
+        s.set(OBS_VALUE_KEY, null);
+        s.set(FLOW_KEY, S_OBS_VALUE);
+        return observationValuePrompt(s, null);
+    }
+
+    private String handleObservationValue(Session s, String choice) {
+        if (!observationStateOk(s)) {   // lost or damaged state: do not trap the user
+            clearObservation(s);
+            return showMenu(s);
+        }
+        if (choice.equals("0")) {   // back to the list of observations
+            return startObservation(s);
+        }
+        ObservationType type = observationType(s);
+        String value = type.isTime() ? cleanTime(choice) : cleanDescription(choice);
+        if (value == null) {
+            return observationValuePrompt(s, type.isTime() ? "Enter a time like 0830 or 8:30am."
+                : "Please enter " + INCIDENT_MIN_CHARS + " to " + INCIDENT_MAX_CHARS + " characters.");
+        }
+        s.set(OBS_VALUE_KEY, value);
+        s.set(FLOW_KEY, S_OBS_CONFIRM);
+        return observationConfirmScreen(s, null);
+    }
+
+    private String handleObservationConfirm(Session s, String choice) {
+        if (!observationStateOk(s) || s.get(OBS_VALUE_KEY) == null) {   // lost or damaged state
+            clearObservation(s);
+            return showMenu(s);
+        }
+        switch (choice) {
+            case "1":
+                return finishObservation(s);
+            case "2":   // start again from the list
+                return startObservation(s);
+            case "0":   // back to the question
+                s.set(OBS_VALUE_KEY, null);
+                s.set(FLOW_KEY, S_OBS_VALUE);
+                return observationValuePrompt(s, null);
+            default:
+                return observationConfirmScreen(s, "Invalid choice.");
+        }
+    }
+
+    /** Saves the observation. The supervisor is looked up again, because their status may have changed. */
+    private String finishObservation(Session s) {
+        Lookup found = lookup(s);
+        if (!found.available()) return observationConfirmScreen(s, "Not saved. Try again.");
+        Supervisor supervisor = found.supervisor();
+        if (supervisor == null || !STATUS_AUTHORISED.equals(supervisor.status())) {
+            clear(s);
+            return "END Your access is no longer authorized.\nContact CBM.";
+        }
+        Observation draft = new Observation(s.phone(), supervisor.reference(), supervisor.fullName(),
+            supervisor.memberCheck(), supervisor.state(), supervisor.lga(), supervisor.ward(), supervisor.puCode(),
+            observationType(s).label(), s.get(OBS_VALUE_KEY), LocalDateTime.now());
+        String reference = saveObservation(draft);
+        if (reference == null) return observationConfirmScreen(s, "Not saved. Try again.");
+        clear(s);
+        return "END Observation received.\n\nRef: " + reference + "\nPU: " + supervisor.puCode()
+            + "\n\nThank you. CBM will review it.";
+    }
+
+    private String saveObservation(Observation draft) {
+        try {
+            Store store = storeSupplier == null ? null : storeSupplier.get();
+            return store == null ? null : store.saveObservation(draft);
+        } catch (RuntimeException e) {
+            LOG.warning("cbm_election observation_save_failed cause=" + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static final Pattern TIME = Pattern.compile("^(\\d{1,2})(?:[:.]?(\\d{2}))?(am|pm)?$");
+
+    /**
+     * A time typed on a phone pad as HH:mm, "0830", "830", "8:30am" or "8am", returned as 24-hour HH:mm, or null.
+     * A bare hour with no am/pm ("8") is refused because it could mean either 8 in the morning or 8 in the evening.
+     */
+    static String cleanTime(String raw) {
+        if (raw == null) return null;
+        Matcher m = TIME.matcher(raw.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", ""));
+        if (!m.matches()) return null;
+        String ampm = m.group(3);
+        if (m.group(2) == null && ampm == null) return null;
+        int hour = Integer.parseInt(m.group(1));
+        int minute = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+        if (minute > 59) return null;
+        if (ampm != null) {
+            if (hour < 1 || hour > 12) return null;
+            if (hour == 12) hour = 0;
+            if (ampm.equals("pm")) hour += 12;
+        } else if (hour > 23) {
+            return null;
+        }
+        return String.format(Locale.ROOT, "%02d:%02d", hour, minute);
+    }
+
+    // ---- Election Results: published results, or INEC's portal ----
+
+    /** One kind of election. {@code code} is what is stored with a published result. */
+    record ElectionType(String code, String label, String listLabel) {}
+
+    static final List<ElectionType> ELECTION_TYPES = List.of(
+        new ElectionType("PRESIDENTIAL", "Presidential Election", "Presidential"),
+        new ElectionType("SENATORIAL", "Senatorial Election", "Senatorial"),
+        new ElectionType("HOUSE_OF_REPS", "House of Representatives", "House of Reps"),
+        new ElectionType("GOVERNORSHIP", "Governorship Election", "Governorship"),
+        new ElectionType("STATE_ASSEMBLY", "State House of Assembly", "State Assembly"),
+        new ElectionType("OTHER", "Other Elections", "Other Elections"));
+
+    /** Shown when CBM has published nothing for the election. */
+    private static final String INEC_PORTAL_NOTE =
+        "No result published here yet.\nOfficial results are on INEC's IReV portal:\ninecelectionresults.ng";
+
+    private String resultsMenu(Session s, String notice) {
+        s.set(FLOW_KEY, S_RESULTS);
+        s.set(TEXT_SRC_KEY, null);
+        s.set(TEXT_PAGE_KEY, null);
+        StringBuilder screen = new StringBuilder("CON ");
+        if (notice != null) screen.append(notice).append('\n');
+        screen.append("ELECTION RESULTS");
+        for (int i = 0; i < ELECTION_TYPES.size(); i++) {
+            screen.append('\n').append(i + 1).append(". ").append(ELECTION_TYPES.get(i).listLabel());
+        }
+        return screen.append("\n0. Back").toString();
+    }
+
+    private String handleResultsMenu(Session s, String choice) {
+        if (choice.equals("0") || choice.equals("7")) return showMenu(s);
+        if (!choice.matches("^[1-9]$") || Integer.parseInt(choice) > ELECTION_TYPES.size()) {
+            return resultsMenu(s, "Invalid.");
+        }
+        return openText(s, "res:" + (Integer.parseInt(choice) - 1));
+    }
+
+    /** The text of an election's published result, or the pointer to INEC's portal when there is none. */
+    private String resultText(int index) {
+        ElectionType type = ELECTION_TYPES.get(index);
+        PublishedResult published = null;
+        try {
+            Store store = storeSupplier == null ? null : storeSupplier.get();
+            if (store != null) published = store.publishedResult(type.code());
+        } catch (RuntimeException e) {
+            LOG.warning("cbm_election result_read_failed cause=" + e.getClass().getSimpleName());
+        }
+        if (published == null || published.title() == null || published.title().isBlank()) {
+            return type.label() + "\n" + INEC_PORTAL_NOTE;
+        }
+        String details = clean(published.details());
+        return clean(published.title()) + (details.isEmpty() ? "" : "\n" + details);
+    }
+
+    // ---- Guidelines ----
+
+    /** One guideline: the short line on the menu and the text. Official wording is CBM's to approve. */
+    record Guide(String listLabel, String text) {}
+
+    static final List<Guide> GUIDES = List.of(
+        new Guide("Procedures",
+            "Electoral Procedures\nArrive early with your CBM ID. Observe only: never interfere with INEC officials, "
+            + "voters or security agents. Note when materials and officials arrive, and report problems here."),
+        new Guide("Accreditation/Voting",
+            "Accreditation & Voting\nVoters are accredited with the BVAS before they vote. Watch that each voter is "
+            + "accredited and votes in secret. Note when accreditation and voting start and end."),
+        new Guide("Counting/Collation",
+            "Counting & Collation\nVotes are counted openly at the polling unit. The result is announced, recorded on "
+            + "the result sheet and uploaded to INEC's IReV portal, then collated at ward, LGA and state levels."),
+        new Guide("Incident Reporting",
+            "Incident Reporting\nUse Report Incident for violence, ballot snatching, missing materials and BVAS or "
+            + "IReV faults. Be brief and clear. In immediate danger, alert the authorities first (call 112)."),
+        new Guide("Result Verification",
+            "Official Result Verification\nOnly results declared by INEC are official. View polling unit results on "
+            + "INEC's IReV portal: inecelectionresults.ng. Do not share unverified results."),
+        new Guide("INEC Contacts",
+            "INEC Contact Information\nCall: 0700-CALL-INEC (0700-2255-4632)\nWeb: inecnigeria.org\n"
+            + "Email: iccc@inec.gov.ng"));
+
+    private String guidesMenu(Session s, String notice) {
+        s.set(FLOW_KEY, S_GUIDES);
+        s.set(TEXT_SRC_KEY, null);
+        s.set(TEXT_PAGE_KEY, null);
+        StringBuilder screen = new StringBuilder("CON ");
+        if (notice != null) screen.append(notice).append('\n');
+        screen.append("GUIDELINES");
+        for (int i = 0; i < GUIDES.size(); i++) {
+            screen.append('\n').append(i + 1).append(". ").append(GUIDES.get(i).listLabel());
+        }
+        return screen.append("\n0. Back").toString();
+    }
+
+    private String handleGuidesMenu(Session s, String choice) {
+        if (choice.equals("0") || choice.equals("7")) return showMenu(s);
+        if (!choice.matches("^[1-9]$") || Integer.parseInt(choice) > GUIDES.size()) {
+            return guidesMenu(s, "Invalid.");
+        }
+        return openText(s, "guide:" + (Integer.parseInt(choice) - 1));
+    }
+
+    // ---- a long text on screen (a result or a guideline), paged ----
+
+    private String openText(Session s, String source) {
+        s.set(FLOW_KEY, S_TEXT);
+        s.set(TEXT_SRC_KEY, source);
+        s.set(TEXT_PAGE_KEY, "0");
+        return textScreen(s, 0, null);
+    }
+
+    /** The text for a source such as "res:3" or "guide:1", or null if the source is not understood. */
+    private String textOf(String source) {
+        if (source == null) return null;
+        int colon = source.indexOf(':');
+        if (colon < 0) return null;
+        int index = parseStep(source.substring(colon + 1));
+        if (index < 0) return null;
+        if (source.startsWith("res:") && index < ELECTION_TYPES.size()) return resultText(index);
+        if (source.startsWith("guide:") && index < GUIDES.size()) return GUIDES.get(index).text();
+        return null;
+    }
+
+    private String textScreen(Session s, int page, String notice) {
+        String body = textOf(s.get(TEXT_SRC_KEY));
+        if (body == null) return showMenu(s);   // lost or damaged state: do not trap the user
+        List<String> pages = CbmActivitiesFlow.textPages(body);
+        int p = Math.max(0, Math.min(page, pages.size() - 1));
+        s.set(TEXT_PAGE_KEY, String.valueOf(p));
+        StringBuilder sb = new StringBuilder("CON ");
+        if (notice != null) sb.append(notice).append('\n');
+        sb.append(pages.get(p));
+        if (pages.size() > 1) sb.append("\n(").append(p + 1).append('/').append(pages.size()).append(')');
+        if (p < pages.size() - 1) sb.append("\n6. Next");
+        if (p > 0) sb.append("\n7. Prev");
+        return sb.append("\n0. Back").toString();
+    }
+
+    private String handleText(Session s, String choice) {
+        String source = s.get(TEXT_SRC_KEY);
+        if (source == null) return showMenu(s);   // lost state: do not trap the user
+        if (choice.equals("0")) return source.startsWith("res:") ? resultsMenu(s, null) : guidesMenu(s, null);
+        String body = textOf(source);
+        if (body == null) return showMenu(s);
+        int pageCount = CbmActivitiesFlow.textPages(body).size();
+        int page = Math.max(0, Math.min(parseStep(s.get(TEXT_PAGE_KEY)), pageCount - 1));
+        if (choice.equals("6") && page < pageCount - 1) return textScreen(s, page + 1, null);
+        if (choice.equals("7") && page > 0) return textScreen(s, page - 1, null);
+        return textScreen(s, page, "Invalid.");
+    }
+
+    // ---- Check Status: a reference number in, its status out ----
+
+    private static final Pattern REFERENCE = Pattern.compile("^CBM-(SV|INC|OBS)[0-9]{4,9}$");
+    private static final DateTimeFormatter SUBMITTED = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
+
+    private String statusPrompt(Session s, String notice) {
+        s.set(FLOW_KEY, S_STATUS);
+        return "CON " + (notice == null ? "" : notice + "\n")
+            + "CHECK SUBMISSION STATUS\nEnter your reference number\n(e.g. CBM-INC1001):\n\n0. Back";
+    }
+
+    private String handleStatus(Session s, String choice) {
+        if (choice.equals("0")) return showMenu(s);
+        String reference = choice.toUpperCase(Locale.ROOT).replaceAll("\\s+", "");
+        if (!REFERENCE.matcher(reference).matches()) return statusPrompt(s, "Invalid reference.");
+        Submission found;
+        try {
+            Store store = storeSupplier == null ? null : storeSupplier.get();
+            if (store == null) return info(s, UNAVAILABLE, "status");
+            found = store.findSubmission(s.phone(), reference);
+        } catch (RuntimeException e) {
+            LOG.warning("cbm_election status_lookup_failed cause=" + e.getClass().getSimpleName());
+            return info(s, UNAVAILABLE, "status");
+        }
+        if (found == null) {
+            return info(s, "No submission " + reference + "\nwas found for this phone number.", "status");
+        }
+        return info(s, "Ref: " + found.reference() + "\nType: " + kindLabel(found.kind()) + "\nStatus: "
+            + submissionStatusLabel(found) + (found.createdAt() == null ? "" : "\nSent: " + SUBMITTED.format(found.createdAt())),
+            "menu");
+    }
+
+    private static String kindLabel(String kind) {
+        if (KIND_REGISTRATION.equals(kind)) return "Access registration";
+        if (KIND_INCIDENT.equals(kind)) return "Incident report";
+        if (KIND_OBSERVATION.equals(kind)) return "Observation";
+        return "Submission";
+    }
+
+    private static String submissionStatusLabel(Submission submission) {
+        if (KIND_REGISTRATION.equals(submission.kind())) return statusLabel(submission.status());
+        if (INCIDENT_NEW.equals(submission.status())) return "Received";
+        if ("REVIEWED".equals(submission.status())) return "Reviewed by CBM";
+        return submission.status() == null ? "Received" : submission.status();
+    }
+
+    // ---- Authorized Access Registration ----
 
     private String startRegistration(Session s) {
         Lookup found = lookup(s);
-        if (!found.available()) return info(s, UNAVAILABLE);
+        if (!found.available()) return info(s, UNAVAILABLE, "access");
         Supervisor existing = found.supervisor();
         if (existing != null) {   // one registration per phone number: show it instead of making a second
             return info(s, "You are already registered.\nRef: " + existing.reference() + "\nStatus: "
-                + statusLabel(existing.status()) + "\n\nTo change your details, contact CBM.");
+                + statusLabel(existing.status()) + "\n\nTo change your details, contact CBM.", "access");
         }
         clearRegistration(s);
         s.set(FLOW_KEY, S_REGISTER);
@@ -402,11 +885,10 @@ public final class CbmElectionFlow {
             return menu(null);
         }
 
-        if (choice.equals("0")) {   // back one question; from the first question, back to the election menu
+        if (choice.equals("0")) {   // back one question; from the first question, back to the Authorized Access menu
             if (index == 0) {
                 clearRegistration(s);
-                s.set(FLOW_KEY, S_MENU);
-                return menu(null);
+                return accessMenu(s, null);
             }
             s.set(STEP_KEY, String.valueOf(index - 1));
             return prompt(index - 1, null);
@@ -638,13 +1120,18 @@ public final class CbmElectionFlow {
 
     /** Text shown to the supervisor for a stored status. */
     public static String statusLabel(String status) {
-        if (STATUS_AUTHORISED.equals(status)) return "Authorised";
-        if (STATUS_REJECTED.equals(status)) return "Not authorised";
-        return "Pending authorisation";
+        if (STATUS_AUTHORISED.equals(status)) return "Authorized";
+        if (STATUS_REJECTED.equals(status)) return "Not authorized";
+        return "Pending authorization";
     }
 
     private static String lettersOnly(String value) {
         return value.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
+
+    /** Wording from the database on one line: no control characters, single spaces. */
+    private static String clean(String raw) {
+        return raw == null ? "" : raw.replaceAll("\\p{Cntrl}", " ").trim().replaceAll("\\s+", " ");
     }
 
     private static String shorten(String value, int max) {

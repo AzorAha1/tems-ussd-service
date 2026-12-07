@@ -147,23 +147,6 @@ public class ussdcontroller {
         "capabilities for economic growth."
     };
 
-    private static final String[] NEWS_ITEMS = {
-        "END IWD 2025: Tosin Shoga Donates\n" +
-        "N1m, Extols Tinubu Vision for\n" +
-        "Women Empowerment\n\n" +
-        "Supporting women's groups like the\n" +
-        "Equity Women Association reflects\n" +
-        "the core principles of President\n" +
-        "Bola Ahmed Tinubu's Renewed Hope\n" +
-        "Agenda.",
-
-        "END City Boy Movement DG\n\n" +
-        "The Director General describes\n" +
-        "the Grand Patron as a guiding\n" +
-        "force for the organization,\n" +
-        "championing youth."
-    };
-
 
     // all sessions 
     private static final Set<String> CBM_SPECIAL_NUMBERS = Set.of(
@@ -271,7 +254,7 @@ public class ussdcontroller {
             "ndeRegType", "ndeRegStep", "ndeA0", "ndeA1", "ndeA2", "ndeA3", "ndeA4",
             "cbmElection", "cbmEsStep", "cbmEsCheck", "cbmEsMStatus",
             "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5",
-            "cbmEsInType", "cbmEsInText",
+            "cbmEsInType", "cbmEsInText", "cbmEsObType", "cbmEsObVal", "cbmEsTxSrc", "cbmEsTxPg", "cbmEsBack",
             "cbmSurvey", "cbmSvForm", "cbmSvN", "cbmSvPos", "cbmSvAns",
             "cbmAct", "cbmActCat", "cbmActSt", "cbmActItem", "cbmActPg", "cbmActSp", "cbmActTx", "cbmActBk"
         };
@@ -378,18 +361,17 @@ public class ussdcontroller {
     // show cbm menu
     private String showCBMMenu() {
         // Keep this whole screen under about 140 characters: networks differ (160 is the usual safe limit) and a
-        // longer menu made MTN and Glo show an error instead of the menu (it was 168 characters).
+        // longer menu made MTN and Glo show an error instead of the menu (it was 168 characters). 0 still exits, but
+        // the "0. Exit" line is not shown, to keep the menu short.
         return "CON CITY BOY MOVEMENT\n" +
-            "1. Join\n" +
+            "1. Join the Movement\n" +
             "2. About\n" +
             "3. Support Group\n" +
             "4. Achievements\n" +
             "5. Contacts\n" +
-            "6. Updates\n" +
+            "6. Updates & Activities\n" +
             "7. Elections\n" +
-            "8. Survey\n" +
-            "9. Activities\n" +
-            "0. Exit";
+            "8. Survey";
     }
 
     // FIXED: Renamed constructor parameter and assignment
@@ -664,8 +646,6 @@ public class ussdcontroller {
                 return handleCBMPaginated(phone, input, PRESIDENTIAL_ACHIEVEMENTS, "achievements");
             case "achievements_ministerial":
                 return handleCBMPaginated(phone, input, MINISTERIAL_ACHIEVEMENTS, "achievements");
-            case "news":
-                return handleCBMPaginated(phone, input, NEWS_ITEMS, "main_menu");
             case "check_membership":
                 return handleCBMCheckMembership(phone, input);
             case "election": {
@@ -1023,10 +1003,9 @@ public class ussdcontroller {
                     "info@cbmnigeria.org";
                     
             case "6":
-                saveToSession(phone, "cbmFlow", "news");
-                saveToSession(phone, "cbmContentPage", 0);
-                return handleCBMPaginated(phone, "", NEWS_ITEMS, "main_menu");
-                
+                saveToSession(phone, "cbmFlow", "activities");
+                return cbmActivitiesFlow.start(cbmActivitiesSession(phone));
+
             case "7":
                 saveToSession(phone, "cbmFlow", "election");
                 return cbmElectionFlow.start(cbmElectionSession(phone));
@@ -1034,10 +1013,6 @@ public class ussdcontroller {
             case "8":
                 saveToSession(phone, "cbmFlow", "survey");
                 return cbmSurveyFlow.start(cbmSurveySession(phone));
-
-            case "9":
-                saveToSession(phone, "cbmFlow", "activities");
-                return cbmActivitiesFlow.start(cbmActivitiesSession(phone));
 
             case "0":
                 saveToSession(phone, "cbmFlow", null);
