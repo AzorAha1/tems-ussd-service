@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
@@ -15,9 +16,10 @@ import java.util.logging.Logger;
  * PHASE 1 (this version): the Election Results menu, and "Authorised Access Registration" - a polling-unit supervisor
  *          registers with name, City Boy Registration ID, state, LGA, ward and polling unit code. The registration is
  *          saved as PENDING; CBM authorises it by changing the status in the database. "Send Result" and
- *          "Report Incident" already check that the caller is an AUTHORISED supervisor, but their forms are not
- *          built yet, so an authorised supervisor sees "not open yet".
- * PHASE 2: Send Result.   PHASE 3: Report Incident.
+ *          "Report Incident" check that the caller is an AUTHORISED supervisor.
+ * PHASE 2: Send Result - not built yet; an authorised supervisor sees "not open yet".
+ * PHASE 3: Report Incident - an authorised supervisor picks the kind of incident, describes it, confirms, and gets a
+ *          reference (CBM-INC1001). It is saved with the polling unit they registered. The kinds are INCIDENT_TYPES.
  *
  * This class keeps no state of its own. The user's position and answers live in the caller's session (the controller's
  * Redis session, per phone number), and supervisors are saved through the Store, so the class has no dependency on
@@ -45,6 +47,8 @@ public final class CbmElectionFlow {
         Supervisor findByPhone(String phone);
         /** Asks CBM whether this City Boy Registration ID exists. Never throws for "not found". */
         MemberCheck checkMember(String memberId);
+        /** Saves an incident report and returns its reference (for example CBM-INC1001). */
+        String saveIncident(Incident incident);
     }
 
     /** CBM's answer about a registration ID. {@code status} is CBM's own member status text, if it gave one. */
@@ -54,6 +58,11 @@ public final class CbmElectionFlow {
     public record Supervisor(String phone, String fullName, String memberId, String memberCheck, String memberStatus,
                              String state, String lga, String ward, String puCode,
                              String reference, String status, LocalDateTime createdAt) {}
+
+    /** An incident report as the flow hands it to the Store: the supervisor's details are copied in. */
+    public record Incident(String phone, String supervisorReference, String supervisorName, String memberCheck,
+                           String state, String lga, String ward, String puCode,
+                           String type, String description, LocalDateTime createdAt) {}
 
     /** Returned by handle() when the user backs out of the election menu. The caller then shows the CBM main menu. */
     public static final String BACK_TO_CBM = "@CBM_MENU";
@@ -71,17 +80,25 @@ public final class CbmElectionFlow {
     static final String STEP_KEY = "cbmEsStep";
     static final String CHECK_KEY = "cbmEsCheck";
     static final String MEMBER_STATUS_KEY = "cbmEsMStatus";
+    /** The incident type and description being reported. */
+    static final String INC_TYPE_KEY = "cbmEsInType";
+    static final String INC_TEXT_KEY = "cbmEsInText";
+    /** Status of a newly saved incident report. */
+    public static final String INCIDENT_NEW = "NEW";
     /** Answers to the registration questions, by position. */
     static final String[] ANSWER_KEYS = {"cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5"};
     /** Every key this flow uses, so the caller can register them for session extension and reset. */
     public static final String[] SESSION_KEYS = {FLOW_KEY, STEP_KEY, CHECK_KEY, MEMBER_STATUS_KEY,
-        "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5"};
+        "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5", INC_TYPE_KEY, INC_TEXT_KEY};
 
     private static final String S_MENU = "menu";
     private static final String S_INFO = "info";
     private static final String S_REGISTER = "register";
     private static final String S_ID_CHECK = "id_check";
     private static final String S_CONFIRM = "confirm";
+    private static final String S_INC_TYPE = "inc_type";
+    private static final String S_INC_TEXT = "inc_text";
+    private static final String S_INC_CONFIRM = "inc_confirm";
 
     private static final String UNAVAILABLE = "Service unavailable. Please try again later.";
 
@@ -156,6 +173,9 @@ public final class CbmElectionFlow {
             case S_REGISTER: return handleRegister(s, choice);
             case S_ID_CHECK: return handleIdCheck(s, choice);
             case S_CONFIRM:  return handleConfirm(s, choice);
+            case S_INC_TYPE:    return handleIncidentType(s, choice);
+            case S_INC_TEXT:    return handleIncidentText(s, choice);
+            case S_INC_CONFIRM: return handleIncidentConfirm(s, choice);
             default:         return start(s);   // unknown state: do not trap the user
         }
     }
@@ -174,8 +194,9 @@ public final class CbmElectionFlow {
     private String handleMenu(Session s, String choice) {
         switch (choice) {
             case "1": return startRegistration(s);
-            case "2": return gate(s, "Send Result");
-            case "3": return gate(s, "Report Incident");
+            case "2": return gate(s, "Send Result",
+                supervisor -> info(s, "Your access is authorised.\nSend Result is not open yet."));
+            case "3": return gate(s, "Report Incident", supervisor -> startIncident(s));
             case "4":
             case "0":
                 clear(s);
@@ -205,8 +226,8 @@ public final class CbmElectionFlow {
         }
     }
 
-    /** Only an AUTHORISED supervisor gets past here. Their forms come in later phases. */
-    private String gate(Session s, String label) {
+    /** Only an AUTHORISED supervisor gets past here; what they then see is up to {@code whenAuthorised}. */
+    private String gate(Session s, String label, Function<Supervisor, String> whenAuthorised) {
         Lookup found = lookup(s);
         if (!found.available()) return info(s, UNAVAILABLE);
         Supervisor supervisor = found.supervisor();
@@ -216,13 +237,145 @@ public final class CbmElectionFlow {
         String status = supervisor.status() == null ? "" : supervisor.status();
         switch (status) {
             case STATUS_AUTHORISED:
-                return info(s, "Your access is authorised.\n" + label + " is not open yet.");
+                return whenAuthorised.apply(supervisor);
             case STATUS_REJECTED:
                 return info(s, label + " is for authorised supervisors.\nYour access was not authorised. Contact CBM.");
             default:
                 return info(s, label + " is for authorised supervisors.\nYour access is pending authorisation.\nRef: "
                     + supervisor.reference());
         }
+    }
+
+    // ---- Report Incident ----
+
+    /** The kinds of incident on the menu. To change the menu, change this list; keep each label short. */
+    static final List<String> INCIDENT_TYPES = List.of(
+        "Violence/threat", "Vote buying", "Ballot snatching", "No/late materials",
+        "BVAS/IReV fault", "Result tampering", "Other");
+
+    private static final int INCIDENT_MIN_CHARS = 5;
+    private static final int INCIDENT_MAX_CHARS = 120;
+
+    private String incidentTypeScreen(String notice) {
+        StringBuilder screen = new StringBuilder("CON ");
+        if (notice != null) screen.append(notice).append('\n');
+        screen.append("REPORT INCIDENT");
+        for (int i = 0; i < INCIDENT_TYPES.size(); i++) {
+            screen.append('\n').append(i + 1).append(". ").append(INCIDENT_TYPES.get(i));
+        }
+        return screen.append("\n0. Back").toString();
+    }
+
+    private String incidentTextPrompt(String notice) {
+        return "CON " + (notice == null ? "" : notice + "\n")
+            + "Describe what happened\n(" + INCIDENT_MIN_CHARS + " to " + INCIDENT_MAX_CHARS + " characters):\n\n0. Back";
+    }
+
+    private String incidentConfirmScreen(Session s, String notice) {
+        return "CON " + (notice == null ? "Confirm report:" : notice)
+            + "\n" + shorten(s.get(INC_TYPE_KEY), 22)
+            + "\n" + shorten(s.get(INC_TEXT_KEY), 70)
+            + "\n\n1. Submit\n2. Start again\n0. Back";
+    }
+
+    private void clearIncident(Session s) {
+        s.set(INC_TYPE_KEY, null);
+        s.set(INC_TEXT_KEY, null);
+    }
+
+    private String startIncident(Session s) {
+        clearIncident(s);
+        s.set(FLOW_KEY, S_INC_TYPE);
+        return incidentTypeScreen(null);
+    }
+
+    private String handleIncidentType(Session s, String choice) {
+        if (choice.equals("0")) {   // back to the election menu
+            clearIncident(s);
+            s.set(FLOW_KEY, S_MENU);
+            return menu(null);
+        }
+        if (!choice.matches("^[1-9]$") || Integer.parseInt(choice) > INCIDENT_TYPES.size()) {
+            return incidentTypeScreen("Invalid.");
+        }
+        s.set(INC_TYPE_KEY, INCIDENT_TYPES.get(Integer.parseInt(choice) - 1));
+        s.set(FLOW_KEY, S_INC_TEXT);
+        return incidentTextPrompt(null);
+    }
+
+    private String handleIncidentText(Session s, String choice) {
+        if (choice.equals("0")) {   // back to the list of types
+            clearIncident(s);
+            s.set(FLOW_KEY, S_INC_TYPE);
+            return incidentTypeScreen(null);
+        }
+        String text = cleanDescription(choice);
+        if (text == null) {
+            return incidentTextPrompt("Please enter " + INCIDENT_MIN_CHARS + " to " + INCIDENT_MAX_CHARS + " characters.");
+        }
+        s.set(INC_TEXT_KEY, text);
+        s.set(FLOW_KEY, S_INC_CONFIRM);
+        return incidentConfirmScreen(s, null);
+    }
+
+    private String handleIncidentConfirm(Session s, String choice) {
+        if (s.get(INC_TYPE_KEY) == null || s.get(INC_TEXT_KEY) == null) {   // lost or damaged state: do not trap the user
+            clearIncident(s);
+            s.set(FLOW_KEY, S_MENU);
+            return menu(null);
+        }
+        switch (choice) {
+            case "1":
+                return finishIncident(s);
+            case "2":   // start again from the types
+                return startIncident(s);
+            case "0":   // back to the description
+                s.set(INC_TEXT_KEY, null);
+                s.set(FLOW_KEY, S_INC_TEXT);
+                return incidentTextPrompt(null);
+            default:
+                return incidentConfirmScreen(s, "Invalid choice.");
+        }
+    }
+
+    /**
+     * Saves the report. The supervisor is looked up again, because their status may have changed since the menu. If the
+     * lookup or the save fails the report is kept on screen so the supervisor can simply press 1 again.
+     */
+    private String finishIncident(Session s) {
+        Lookup found = lookup(s);
+        if (!found.available()) return incidentConfirmScreen(s, "Not saved. Try again.");
+        Supervisor supervisor = found.supervisor();
+        if (supervisor == null || !STATUS_AUTHORISED.equals(supervisor.status())) {
+            clear(s);
+            return "END Your access is no longer authorised.\nContact CBM.";
+        }
+        Incident draft = new Incident(s.phone(), supervisor.reference(), supervisor.fullName(), supervisor.memberCheck(),
+            supervisor.state(), supervisor.lga(), supervisor.ward(), supervisor.puCode(),
+            s.get(INC_TYPE_KEY), s.get(INC_TEXT_KEY), LocalDateTime.now());
+        String reference = saveIncident(draft);
+        if (reference == null) return incidentConfirmScreen(s, "Not saved. Try again.");
+        clear(s);
+        return "END Incident received.\n\nRef: " + reference + "\nPU: " + supervisor.puCode()
+            + "\n\nCBM will review it.\nEmergency? Call 112.";
+    }
+
+    private String saveIncident(Incident draft) {
+        try {
+            Store store = storeSupplier == null ? null : storeSupplier.get();
+            return store == null ? null : store.saveIncident(draft);
+        } catch (RuntimeException e) {
+            LOG.warning("cbm_election incident_save_failed cause=" + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** The description with spaces tidied, or null if it is too short, too long, or has no two letters in a row. */
+    static String cleanDescription(String raw) {
+        if (raw == null) return null;
+        String v = raw.replaceAll("\\p{Cntrl}", " ").trim().replaceAll("\\s+", " ");
+        if (v.length() < INCIDENT_MIN_CHARS || v.length() > INCIDENT_MAX_CHARS) return null;
+        return v.matches(".*\\p{L}{2}.*") ? v : null;   // "12345" and "....." are not descriptions
     }
 
     // ---- Authorised Access Registration ----

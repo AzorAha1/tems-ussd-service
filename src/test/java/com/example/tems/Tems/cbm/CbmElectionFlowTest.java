@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.example.tems.Tems.cbm.CbmElectionFlow.Incident;
 import com.example.tems.Tems.cbm.CbmElectionFlow.MemberCheck;
 import com.example.tems.Tems.cbm.CbmElectionFlow.Supervisor;
 import java.time.LocalDateTime;
@@ -47,6 +48,14 @@ class CbmElectionFlowTest {
             if (checkThrows) throw new IllegalStateException("cbm down");
             checked.add(memberId);
             return new MemberCheck(idKnown, idKnown ? memberStatus : null);
+        }
+        final List<Incident> incidents = new ArrayList<>();
+        boolean failIncident = false;    // saving an incident fails (the lookups still work)
+
+        @Override public String saveIncident(Incident i) {
+            if (failIncident) throw new IllegalStateException("database down");
+            incidents.add(i);
+            return "CBM-INC" + (1000 + incidents.size());
         }
         void seed(String status) {
             rows.add(new Supervisor(ME, "Aminu Bello", "123456", "CONFIRMED", "active", "Kano", "Dala", "Gwale",
@@ -149,14 +158,14 @@ class CbmElectionFlowTest {
         assertTrue(send("3").contains("not authorised. Contact CBM."));
     }
 
-    @Test void anAuthorisedSupervisorGetsPastTheGateButTheFormsAreNotBuiltYet() {
+    @Test void anAuthorisedSupervisorOpensReportIncidentButSendResultIsNotBuiltYet() {
         db.seed(CbmElectionFlow.STATUS_AUTHORISED);
         flow.start(session);
         String reply = send("2");
         assertTrue(reply.contains("Your access is authorised."));
         assertTrue(reply.contains("Send Result is not open yet."));
         assertTrue(send("0").contains("ELECTION RESULTS COLLECTION"));
-        assertTrue(send("3").contains("Report Incident is not open yet."));
+        assertTrue(send("3").startsWith("CON REPORT INCIDENT"));
     }
 
     @Test void whenTheDatabaseIsDownTheGateSaysTryAgainLater() {
@@ -490,6 +499,180 @@ class CbmElectionFlowTest {
         db.seed(CbmElectionFlow.STATUS_PENDING);
         assertTrue(visibleLength(send("0", "3")) <= 170);
         assertTrue(visibleLength(send("0", "1")) <= 170);         // already-registered screen
+    }
+
+    // ---- Report Incident ----
+
+    private String openIncidentList() {
+        db.seed(CbmElectionFlow.STATUS_AUTHORISED);
+        flow.start(session);
+        return send("3");
+    }
+
+    @Test void theIncidentMenuListsTheTypes() {
+        String reply = openIncidentList();
+        assertTrue(reply.startsWith("CON REPORT INCIDENT"));
+        assertTrue(reply.contains("1. Violence/threat"));
+        assertTrue(reply.contains("2. Vote buying"));
+        assertTrue(reply.contains("7. Other"));
+        assertTrue(reply.contains("0. Back"));
+        assertFalse(reply.contains("8."));
+        assertTrue(visibleLength(reply) <= 150, visibleLength(reply) + " chars");
+    }
+
+    @Test void onlyAuthorisedSupervisorsCanReportAnIncident() {
+        flow.start(session);
+        assertTrue(send("3").contains("Register first"));                // not registered
+        db.seed(CbmElectionFlow.STATUS_PENDING);
+        assertTrue(send("0", "3").contains("pending authorisation"));
+        db.rows.clear();
+        db.seed(CbmElectionFlow.STATUS_REJECTED);
+        assertTrue(send("0", "3").contains("not authorised. Contact CBM."));
+        assertTrue(db.incidents.isEmpty());
+    }
+
+    @Test void aSupervisorReportsAnIncidentAndGetsAReference() {
+        openIncidentList();
+        assertTrue(send("2").contains("Describe what happened"));
+        String confirm = send("Men sharing money   at the gate");
+        assertTrue(confirm.startsWith("CON Confirm report:"));
+        assertTrue(confirm.contains("Vote buying"));
+        assertTrue(confirm.contains("Men sharing money at the gate"));   // spaces tidied
+        String done = send("1");
+        assertTrue(done.startsWith("END Incident received."));
+        assertTrue(done.contains("Ref: CBM-INC1001"));
+        assertTrue(done.contains("PU: 20/05/03/004"));
+        assertEquals(1, db.incidents.size());
+        Incident saved = db.incidents.get(0);
+        assertEquals(ME, saved.phone());
+        assertEquals("CBM-SV1001", saved.supervisorReference());
+        assertEquals("Aminu Bello", saved.supervisorName());
+        assertEquals("CONFIRMED", saved.memberCheck());
+        assertEquals("Kano", saved.state());
+        assertEquals("Dala", saved.lga());
+        assertEquals("Gwale", saved.ward());
+        assertEquals("20/05/03/004", saved.puCode());
+        assertEquals("Vote buying", saved.type());
+        assertEquals("Men sharing money at the gate", saved.description());
+        assertNotNull(saved.createdAt());
+        assertTrue(store.isEmpty());   // the session is cleared
+    }
+
+    @Test void anInvalidTypeChoiceIsRefused() {
+        openIncidentList();
+        for (String bad : new String[] {"8", "9", "abc", "+1", "07", "", "10"}) {
+            assertTrue(send(bad).startsWith("CON Invalid.\nREPORT INCIDENT"), bad);
+        }
+    }
+
+    @Test void theDescriptionNeedsFiveToOneTwentyCharactersWithLetters() {
+        openIncidentList();
+        send("1");
+        for (String bad : new String[] {"abcd", "12345", ".....", "x".repeat(121), "   "}) {
+            assertTrue(send(bad).contains("Please enter 5 to 120 characters."), bad);
+        }
+        assertTrue(send("x".repeat(120)).startsWith("CON Confirm report:"));
+        assertEquals("Men at the gate", CbmElectionFlow.cleanDescription("  Men\tat  the\ngate "));
+        assertNull(CbmElectionFlow.cleanDescription(null));
+    }
+
+    @Test void backStepsThroughTheIncidentScreens() {
+        openIncidentList();
+        assertTrue(send("1").contains("Describe what happened"));
+        assertTrue(send("0").startsWith("CON REPORT INCIDENT"));            // description -> types
+        send("3");
+        send("Ballot box taken at 3pm");
+        assertTrue(send("0").contains("Describe what happened"));           // confirm -> description
+        send("Ballot box taken at 3pm");
+        assertTrue(send("2").startsWith("CON REPORT INCIDENT"));            // start again
+        assertNull(store.get("cbmEsInType"));
+        assertNull(store.get("cbmEsInText"));
+        assertTrue(send("0").contains("ELECTION RESULTS COLLECTION"));      // types -> election menu
+        assertTrue(db.incidents.isEmpty());
+    }
+
+    @Test void anInvalidChoiceOnTheConfirmScreenKeepsTheReport() {
+        openIncidentList();
+        send("5");
+        send("BVAS would not read fingers");
+        String reply = send("7");
+        assertTrue(reply.startsWith("CON Invalid choice."));
+        assertTrue(reply.contains("BVAS/IReV fault"));
+        assertTrue(reply.contains("BVAS would not read fingers"));
+        assertTrue(db.incidents.isEmpty());
+    }
+
+    @Test void ifTheIncidentCannotBeSavedTheReportIsKeptSoTheyCanTryAgain() {
+        openIncidentList();
+        send("4");
+        send("No ballot papers by 10am");
+        db.failIncident = true;
+        String reply = send("1");
+        assertTrue(reply.startsWith("CON Not saved. Try again."));
+        assertTrue(reply.contains("No ballot papers by 10am"));
+        assertTrue(db.incidents.isEmpty());
+        db.failIncident = false;
+        assertTrue(send("1").contains("Ref: CBM-INC1001"));
+        assertEquals(1, db.incidents.size());
+    }
+
+    @Test void ifTheSupervisorLookupFailsAtSubmitNothingIsSaved() {
+        openIncidentList();
+        send("1");
+        send("Thugs at the unit");
+        db.fail = true;
+        assertTrue(send("1").startsWith("CON Not saved. Try again."));
+        assertTrue(db.incidents.isEmpty());
+    }
+
+    @Test void accessWithdrawnBeforeSubmitStopsTheReport() {
+        openIncidentList();
+        send("1");
+        send("Soldiers at the unit");
+        db.rows.clear();
+        db.seed(CbmElectionFlow.STATUS_REJECTED);
+        String reply = send("1");
+        assertTrue(reply.startsWith("END Your access is no longer authorised."));
+        assertTrue(db.incidents.isEmpty());
+        assertTrue(store.isEmpty());
+    }
+
+    @Test void lostIncidentStateReturnsToTheElectionMenu() {
+        openIncidentList();
+        send("1");
+        send("Thugs at the unit");
+        store.remove("cbmEsInText");
+        assertTrue(send("1").contains("ELECTION RESULTS COLLECTION"));
+        assertTrue(db.incidents.isEmpty());
+    }
+
+    @Test void incidentScreensStayShort() {
+        List<String> screens = new ArrayList<>();
+        screens.add(openIncidentList());
+        screens.add(send("9"));                       // invalid choice notice
+        screens.add(send("4"));                       // the description prompt
+        screens.add(send("abc"));                     // its notice
+        screens.add(send("x".repeat(120)));           // the longest confirm screen
+        screens.add(send("7"));                       // invalid choice on confirm
+        db.failIncident = true;
+        screens.add(send("1"));                       // could not save
+        db.failIncident = false;
+        screens.add(send("1"));                       // done
+        for (String screen : screens) {
+            assertTrue(visibleLength(screen) <= 160, visibleLength(screen) + " chars: " + screen);
+        }
+    }
+
+    @Test void incidentSessionKeysAreInTheDocumentedList() {
+        Set<String> allowed = new HashSet<>(Arrays.asList(CbmElectionFlow.SESSION_KEYS));
+        openIncidentList();
+        send("1");
+        send("Violence at the unit");
+        assertTrue(store.containsKey("cbmEsInType"));
+        assertTrue(store.containsKey("cbmEsInText"));
+        for (String key : store.keySet()) assertTrue(allowed.contains(key), "undocumented session key: " + key);
+        flow.clear(session);
+        assertTrue(store.isEmpty());
     }
 
     @Test void everySessionKeyTheFlowUsesIsInTheDocumentedList() {

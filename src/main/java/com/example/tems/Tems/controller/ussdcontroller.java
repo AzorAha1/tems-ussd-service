@@ -266,7 +266,8 @@ public class ussdcontroller {
             "tmfVendorPage", "tmfSelectedVendor", "tmfRedeemAmount","ndeFlow", "ndeLang",
             "ndeRegType", "ndeRegStep", "ndeA0", "ndeA1", "ndeA2", "ndeA3", "ndeA4",
             "cbmElection", "cbmEsStep", "cbmEsCheck", "cbmEsMStatus",
-            "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5"
+            "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5",
+            "cbmEsInType", "cbmEsInText"
         };
 
         // FFS registration keys can be added here if needed

@@ -16,7 +16,9 @@ import com.example.tems.Tems.cbm.CbmElectionFlow;
 import com.example.tems.Tems.cbm.CbmElectionFlow.MemberCheck;
 import com.example.tems.Tems.cbm.CbmElectionFlow.Supervisor;
 import com.example.tems.Tems.client.CbmApiClient;
+import com.example.tems.Tems.model.CbmElectionIncident;
 import com.example.tems.Tems.model.CbmElectionSupervisor;
+import com.example.tems.Tems.repository.CbmElectionIncidentRepository;
 import com.example.tems.Tems.repository.CbmElectionSupervisorRepository;
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -47,6 +49,38 @@ class CbmElectionSupervisorServiceTest {
     private Supervisor draft(String status) {
         return new Supervisor(ME, "Aminu Bello", "CBM-12345", "CONFIRMED", "active", "Kano", "Dala", "Gwale",
             "20/05/03/004", null, status, LocalDateTime.of(2026, 11, 20, 9, 30));
+    }
+
+    @Test void incidentReferenceIsBuiltFromTheRowIdAndWrittenBackInTheSameCall() {
+        CbmElectionIncidentRepository incidents = mock(CbmElectionIncidentRepository.class);
+        when(incidents.save(any(CbmElectionIncident.class))).thenAnswer(invocation -> {
+            CbmElectionIncident entity = invocation.getArgument(0);
+            if (entity.getId() == null) entity.setId(12L);
+            return entity;
+        });
+        CbmElectionSupervisorService withIncidents = new CbmElectionSupervisorService(repository, cbmApiClient, incidents);
+        CbmElectionFlow.Incident draft = new CbmElectionFlow.Incident(ME, "CBM-SV1001", "Aminu Bello", "CONFIRMED",
+            "Kano", "Dala", "Gwale", "20/05/03/004", "Vote buying", "Men sharing money",
+            LocalDateTime.of(2026, 12, 7, 9, 0));
+
+        assertEquals("CBM-INC1012", withIncidents.saveIncident(draft));
+
+        ArgumentCaptor<CbmElectionIncident> captured = ArgumentCaptor.forClass(CbmElectionIncident.class);
+        verify(incidents, times(2)).save(captured.capture());   // insert, then set the reference
+        CbmElectionIncident row = captured.getAllValues().get(1);
+        assertEquals("CBM-INC1012", row.getReference());
+        assertEquals(ME, row.getPhoneNumber());
+        assertEquals("CBM-SV1001", row.getSupervisorReference());
+        assertEquals("Aminu Bello", row.getSupervisorName());
+        assertEquals("CONFIRMED", row.getMemberCheck());
+        assertEquals("Kano", row.getState());
+        assertEquals("Dala", row.getLga());
+        assertEquals("Gwale", row.getWard());
+        assertEquals("20/05/03/004", row.getPuCode());
+        assertEquals("Vote buying", row.getIncidentType());
+        assertEquals("Men sharing money", row.getDescription());
+        assertEquals(CbmElectionFlow.INCIDENT_NEW, row.getStatus());
+        assertEquals(LocalDateTime.of(2026, 12, 7, 9, 0), row.getCreatedAt());
     }
 
     @Test void referenceIsBuiltFromTheRowIdAndWrittenBackInTheSameCall() {
