@@ -165,6 +165,29 @@ class UssdControllerTest {
         assertTrue(menu.contains("CITY BOY MOVEMENT"));
         assertTrue(menu.length() <= 150, menu.length() + " characters: " + menu);
     }
+    // CBM menu: 9 opens City Boy Activities and 0 exits. No activities service is wired in this test, so a list says
+    // the service is unavailable, which also proves the menus work without a database.
+    @Test void cbmMenuNineOpensActivitiesAndBackReturnsToTheCbmMenu() throws Exception {
+        gateway.setInputMode(UssdGatewayProperties.InputMode.CUMULATIVE);
+        String menu = hml("7447*1", "act1");
+        assertTrue(menu.contains("9. Activities") && menu.contains("0. Exit"), menu);
+        String activities = hml("9", "act1");
+        assertTrue(activities.contains("1. Nationwide Tours") && activities.contains("5. Community & Humanitarian"), activities);
+        assertTrue(activities.length() <= 150, activities.length() + " characters: " + activities);
+        assertTrue(hml("1", "act1").contains("NATIONWIDE TOURS"));
+        assertTrue(hml("0", "act1").contains("2. State Activities"));
+        assertTrue(hml("3", "act1").contains("Service unavailable"));
+        assertTrue(hml("0", "act1").contains("1. Nationwide Tours"));
+        String back = hml("0", "act1");
+        assertTrue(back.contains("CITY BOY MOVEMENT") && back.contains("9. Activities"), back);
+    }
+
+    @Test void cbmMenuZeroExits() throws Exception {
+        gateway.setInputMode(UssdGatewayProperties.InputMode.CUMULATIVE);
+        assertTrue(hml("7447*1", "exit1").contains("CITY BOY MOVEMENT"));
+        assertTrue(hml("0", "exit1").contains("Thank you for using City Boy Movement"));
+    }
+
     @Test void hmlElevenPrefixWorksLikeOneHundred() throws Exception {
         gateway.setInputMode(UssdGatewayProperties.InputMode.CUMULATIVE);
         assertTrue(hml("7447*11", "p0").contains("Welcome to TEMS"));

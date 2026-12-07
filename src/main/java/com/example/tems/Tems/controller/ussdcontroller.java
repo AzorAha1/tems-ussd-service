@@ -44,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import com.example.tems.Tems.client.CbmApiClient;
 import com.example.tems.Tems.client.CbmUssdRelayClient;
 import com.example.tems.Tems.cbm.CbmElectionFlow;
+import com.example.tems.Tems.cbm.CbmActivitiesFlow;
 import com.example.tems.Tems.cbm.CbmSurveyFlow;
 import com.example.tems.Tems.client.SmsSendRequest;
 import com.example.tems.Tems.model.CacRegistration;
@@ -70,6 +71,7 @@ import com.example.tems.Tems.nde.NdeFlow;
 import com.example.tems.Tems.service.NdeRegistrationService;
 import com.example.tems.Tems.service.NdeJobMatchService;
 import com.example.tems.Tems.service.CbmElectionSupervisorService;
+import com.example.tems.Tems.service.CbmActivityService;
 import com.example.tems.Tems.service.CbmSurveyService;
 
 
@@ -270,7 +272,8 @@ public class ussdcontroller {
             "cbmElection", "cbmEsStep", "cbmEsCheck", "cbmEsMStatus",
             "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5",
             "cbmEsInType", "cbmEsInText",
-            "cbmSurvey", "cbmSvForm", "cbmSvN", "cbmSvPos", "cbmSvAns"
+            "cbmSurvey", "cbmSvForm", "cbmSvN", "cbmSvPos", "cbmSvAns",
+            "cbmAct", "cbmActCat", "cbmActSt", "cbmActItem", "cbmActPg", "cbmActSp", "cbmActTx", "cbmActBk"
         };
 
         // FFS registration keys can be added here if needed
@@ -310,6 +313,24 @@ public class ussdcontroller {
             }
             @Override public String phone() {
                 return phone;
+            }
+        };
+    }
+
+    // CBM City Boy Activities (CBM menu option 9). Null when the controller is built by hand in a unit test.
+    @Autowired(required = false)
+    private CbmActivityService cbmActivities;
+
+    private final CbmActivitiesFlow cbmActivitiesFlow = new CbmActivitiesFlow(() -> cbmActivities);
+
+    private CbmActivitiesFlow.Session cbmActivitiesSession(String phone) {
+        return new CbmActivitiesFlow.Session() {
+            @Override public String get(String key) {
+                Object value = retrieveFromSession(phone, key);
+                return value == null ? null : String.valueOf(value);
+            }
+            @Override public void set(String key, String value) {
+                saveToSession(phone, key, value);
             }
         };
     }
@@ -364,10 +385,11 @@ public class ussdcontroller {
             "3. Support Group\n" +
             "4. Achievements\n" +
             "5. Contacts\n" +
-            "6. News/Updates\n" +
-            "7. Election Results\n" +
+            "6. Updates\n" +
+            "7. Elections\n" +
             "8. Survey\n" +
-            "9. Exit";
+            "9. Activities\n" +
+            "0. Exit";
     }
 
     // FIXED: Renamed constructor parameter and assignment
@@ -673,6 +695,20 @@ public class ussdcontroller {
                     return showCBMMenu();
                 }
                 return surveyReply;
+            }
+            case "activities": {
+                CbmActivitiesFlow.Session activitiesSession = cbmActivitiesSession(phone);
+                if (activitiesSession.get(CbmActivitiesFlow.FLOW_KEY) == null) {
+                    // the activities session was reset (a new dial): do not restart it from a stale CBM state
+                    saveToSession(phone, "cbmFlow", "main_menu");
+                    return showCBMMenu();
+                }
+                String activitiesReply = cbmActivitiesFlow.handle(activitiesSession, input);
+                if (CbmActivitiesFlow.BACK_TO_CBM.equals(activitiesReply)) {
+                    saveToSession(phone, "cbmFlow", "main_menu");
+                    return showCBMMenu();
+                }
+                return activitiesReply;
             }
             case "language":
                 // no longer on the menu (option 8 is now Survey); kept so a session that was already on it still works
@@ -1000,6 +1036,9 @@ public class ussdcontroller {
                 return cbmSurveyFlow.start(cbmSurveySession(phone));
 
             case "9":
+                saveToSession(phone, "cbmFlow", "activities");
+                return cbmActivitiesFlow.start(cbmActivitiesSession(phone));
+
             case "0":
                 saveToSession(phone, "cbmFlow", null);
                 resetUserSession(phone);
