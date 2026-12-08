@@ -97,7 +97,7 @@ public final class CbmSurveyFlow {
     /** Entry from the CBM main menu: always starts at the survey menu with a clean state. */
     public String start(Session s) {
         clear(s);
-        return menuState(s, null);
+        return UssdText.plain(menuState(s, null));
     }
 
     public void clear(Session s) {
@@ -106,6 +106,10 @@ public final class CbmSurveyFlow {
 
     /** Every keypress after the entry. Returns "CON ...", "END ..." or BACK_TO_CBM. */
     public String handle(Session s, String input) {
+        return UssdText.plain(route(s, input));
+    }
+
+    private String route(Session s, String input) {
         String choice = input == null ? "" : input.trim();
         String state = s.get(FLOW_KEY);
         if (state == null) return start(s);

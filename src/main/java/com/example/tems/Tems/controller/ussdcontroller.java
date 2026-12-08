@@ -281,7 +281,7 @@ public class ussdcontroller {
 
     private final CbmElectionFlow cbmElectionFlow = new CbmElectionFlow(() -> cbmElectionSupervisors);
 
-    // CBM Questionnaire & Survey (CBM menu option 8). Null when the controller is built by hand in a unit test.
+    // CBM Questionnaire & Survey (CBM menu option 6). Null when the controller is built by hand in a unit test.
     @Autowired(required = false)
     private CbmSurveyService cbmSurveys;
 
@@ -365,15 +365,17 @@ public class ussdcontroller {
         // Keep this whole screen under about 140 characters: networks differ (160 is the usual safe limit) and a
         // longer menu made MTN and Glo show an error instead of the menu (it was 168 characters). 0 still exits, but
         // the "0. Exit" line is not shown, to keep the menu short.
+        // About and Achievements are hidden for now (commented out below and in handleCBMMainMenu), so the numbers
+        // run 1 to 6. To bring them back, restore these two lines and the two commented cases, and renumber.
         return "CON CITY BOY MOVEMENT\n" +
             "1. Join the Movement\n" +
-            "2. About\n" +
-            "3. Support Group\n" +
-            "4. Achievements\n" +
-            "5. Contacts\n" +
-            "6. Updates & Activities\n" +
-            "7. Elections\n" +
-            "8. Survey";
+            // "2. About\n" +
+            "2. Support Group\n" +
+            // "4. Achievements\n" +
+            "3. Contacts\n" +
+            "4. Updates and Activities\n" +
+            "5. Elections\n" +
+            "6. Survey";
     }
 
     // FIXED: Renamed constructor parameter and assignment
@@ -693,7 +695,7 @@ public class ussdcontroller {
                 return activitiesReply;
             }
             case "language":
-                // no longer on the menu (option 8 is now Survey); kept so a session that was already on it still works
+                // no longer on the menu (option 6 is now Survey); kept so a session that was already on it still works
                 // placeholder until the language options are decided; any key returns to the CBM menu
                 saveToSession(phone, "cbmFlow", "main_menu");
                 return showCBMMenu();
@@ -975,28 +977,30 @@ public class ussdcontroller {
                 saveToSession(phone, "cbmUssdRelayActive", "true");
                 return cbmUssdRelayClient.relay(ussdSessionId, phone, "");    
                 
+            // About is hidden for now (see showCBMMenu):
+            // case "2":
+            //     saveToSession(phone, "cbmFlow", "about");
+            //     return "CON ABOUT CITY BOY\n\n" +
+            //         "1. About CBM\n" +
+            //         "2. Grand Patron\n" +
+            //         "3. Director General\n" +
+            //         "4. State Directors\n" +
+            //         "0. Back";
+
             case "2":
-                saveToSession(phone, "cbmFlow", "about");
-                return "CON ABOUT CITY BOY\n\n" +
-                    "1. About CBM\n" +
-                    "2. Grand Patron\n" +
-                    "3. Director General\n" +
-                    "4. State Directors\n" +
-                    "0. Back";
-                    
-           case "3":
             saveToSession(phone, "cbmFlow", "support_reg");
             saveToSession(phone, "cbmSupportField", "orgName");
             return "CON SUPPORT GROUP REGISTRATION\n\nEnter Organization Name\n(e.g. Northern Professionals Forum):";
                 
-            case "4":
-                saveToSession(phone, "cbmFlow", "achievements");
-                return "CON ACHIEVEMENTS\n\n" +
-                    "1. Presidential Achievements\n" +
-                    "2. Ministerial Achievements\n" +
-                    "0. Back";
-                    
-            case "5":
+            // Achievements is hidden for now (see showCBMMenu):
+            // case "4":
+            //     saveToSession(phone, "cbmFlow", "achievements");
+            //     return "CON ACHIEVEMENTS\n\n" +
+            //         "1. Presidential Achievements\n" +
+            //         "2. Ministerial Achievements\n" +
+            //         "0. Back";
+
+            case "3":
                 return "END CONTACTS\n\n" +
                     "162 Aminu Kano Crescent,\n" +
                     "Abuja-FCT, Nigeria\n" +
@@ -1004,15 +1008,15 @@ public class ussdcontroller {
                     "081 8000 8077\n" +
                     "info@cbmnigeria.org";
                     
-            case "6":
+            case "4":
                 saveToSession(phone, "cbmFlow", "activities");
                 return cbmActivitiesFlow.start(cbmActivitiesSession(phone));
 
-            case "7":
+            case "5":
                 saveToSession(phone, "cbmFlow", "election");
                 return cbmElectionFlow.start(cbmElectionSession(phone));
 
-            case "8":
+            case "6":
                 saveToSession(phone, "cbmFlow", "survey");
                 return cbmSurveyFlow.start(cbmSurveySession(phone));
 

@@ -426,7 +426,7 @@ class CbmElectionFlowTest {
         }
         assertTrue(db.unitsAsked.isEmpty(), "a badly typed code is never looked up");
         // a code that is not on the list leads to the LGA and ward questions, which have their own checks
-        assertTrue(send("190203999").contains("not on INEC's list"));
+        assertTrue(send("190203999").contains("not on the INEC list"));
         assertTrue(send("2").contains("Enter your LGA:"));
         assertTrue(send("12345").contains("Please enter a valid LGA."));
         assertTrue(send("Dala").contains("Enter your Ward:"));
@@ -457,7 +457,7 @@ class CbmElectionFlowTest {
         }
         assertTrue(db.unitsAsked.isEmpty(), "the example is turned away before the list is asked");
         // the example is a code that cannot be a real unit, so a real Abia code such as 01/02/03/004 is not blocked
-        assertTrue(send("010203004").contains("not on INEC's list"));
+        assertTrue(send("010203004").contains("not on the INEC list"));
         assertEquals(Arrays.asList("01/02/03/004"), db.unitsAsked);
     }
 
@@ -593,7 +593,7 @@ class CbmElectionFlowTest {
     @Test void aCodeNotOnTheListIsAcceptedAndOnlyTheLgaAndWardAreTyped() {
         flow.start(session);
         String reply = send("1", "1", "Aminu Bello", "123456", "190203999");
-        assertTrue(reply.startsWith("CON That code is not on INEC's list."), reply);
+        assertTrue(reply.startsWith("CON That code is not on the INEC list."), reply);
         assertTrue(reply.contains("1. Re-enter code"));
         assertTrue(reply.contains("2. Continue, CBM will check it"));
         assertTrue(reply.endsWith("0. Back"));
@@ -640,7 +640,7 @@ class CbmElectionFlowTest {
         db.failUnit = true;
         flow.start(session);
         String reply = send("1", "1", "Aminu Bello", "123456", "190203004");
-        assertTrue(reply.contains("not on INEC's list"), reply);
+        assertTrue(reply.contains("not on the INEC list"), reply);
         assertTrue(send("2").contains("Enter your LGA:"));
         send("Dala", "Gwale");
         assertTrue(send("1").startsWith("END Registration received."));
@@ -677,7 +677,7 @@ class CbmElectionFlowTest {
             store.clear();
             flow.start(session);
             String reply = send("1", "1", "Aminu Bello", "123456", code);
-            assertTrue(reply.startsWith("CON That code is not on INEC's list."), code + ": " + reply);
+            assertTrue(reply.startsWith("CON That code is not on the INEC list."), code + ": " + reply);
             assertTrue(send("2").contains("Enter your LGA:"), code);
         }
     }
@@ -688,7 +688,7 @@ class CbmElectionFlowTest {
         assertEquals("GWALE", store.get("cbmEsA5"));
         send("0");                                                    // back to the code question
         String reply = send("190203999");                             // a code that is not on the list
-        assertTrue(reply.contains("not on INEC's list"), reply);
+        assertTrue(reply.contains("not on the INEC list"), reply);
         assertNull(store.get("cbmEsA4"), "the LGA of the earlier unit is gone");
         assertNull(store.get("cbmEsA5"), "the ward of the earlier unit is gone");
         assertNull(store.get("cbmEsPuName"), "the name of the earlier unit is gone");
@@ -727,7 +727,7 @@ class CbmElectionFlowTest {
         flow.start(session);
         String reply = send("1", "1", "Aminu Bello", "123456");
         assertTrue(reply.contains("Enter your Polling Unit Code"), reply);
-        assertTrue(reply.contains("1. I don't know my code"), reply);
+        assertTrue(reply.contains("1. I do not know my code"), reply);
         assertTrue(reply.endsWith("0. Back"), reply);
         assertTrue(visibleLength(reply) <= 140, visibleLength(reply) + " chars");
     }
@@ -1798,98 +1798,99 @@ class CbmElectionFlowTest {
         assertTrue(send("7").contains("ELECTION RESULT COLLECTION"), "7 is the number the outline gives to Back");
     }
 
-    @Test void withNothingPublishedTheUserIsPointedToTheInecPortal() {
+    // Election Results is only for supervisors to send what they see at their own polling unit. There is no published
+    // result and no pointer to any other website: "Published result" just says it is not done yet.
+    @Test void publishedResultSaysNotDoneYetForEveryElection() {
         flow.start(session);
         send("4");
         String[] names = {"Presidential Election", "Senatorial Election", "House of Representatives",
             "Governorship Election", "State House of Assembly", "Other Elections"};
         for (int i = 0; i < names.length; i++) {
             String action = send(String.valueOf(i + 1));
-            assertTrue(action.startsWith("CON " + names[i] + "\n1. Send my unit's result\n2. Published result"), action);
+            assertTrue(action.startsWith("CON " + names[i] + "\n1. Send my unit result\n2. Published result"), action);
             String reply = send("2");
-            assertTrue(reply.contains(names[i]), names[i]);
-            assertTrue(reply.contains("inecelectionresults.ng"), names[i]);
-            assertTrue(reply.contains("No result published here yet."), names[i]);
-            assertTrue(reply.endsWith("0. Back"));
-            assertFalse(reply.contains("6. Next"), "it fits on one screen");
-            assertTrue(visibleLength(reply) <= 140, visibleLength(reply) + " chars");
+            assertEquals("CON " + names[i] + "\nNot done yet.\n0. Back", reply);
+            assertFalse(reply.contains("INEC") || reply.contains("IReV") || reply.contains("inecelectionresults"), reply);
             assertTrue(send("0").startsWith("CON ELECTION RESULTS"), "back returns to the results menu");
         }
-        assertEquals(Arrays.asList("PRESIDENTIAL", "SENATORIAL", "HOUSE_OF_REPS", "GOVERNORSHIP", "STATE_ASSEMBLY",
-            "OTHER"), db.resultsAsked);
+        assertTrue(db.resultsAsked.isEmpty(), "nothing is read from the database for it");
     }
 
-    @Test void aPublishedResultIsShownInPlaceOfThePortalNote() {
+    @Test void aResultCbmHasPublishedIsNotShownEither() {
         db.published.put("GOVERNORSHIP", new PublishedResult("Kogi Governorship 2026", "Candidate A 100. Candidate B 90."));
         flow.start(session);
         send("4");
         String reply = send("4", "2");
-        assertTrue(reply.startsWith("CON Kogi Governorship 2026\nCandidate A 100. Candidate B 90."));
-        assertFalse(reply.contains("inecelectionresults.ng"));
-        assertTrue(reply.endsWith("0. Back"));
-        assertTrue(send("0", "1", "2").contains("inecelectionresults.ng"), "another election has nothing published");
+        assertEquals("CON Governorship Election\nNot done yet.\n0. Back", reply);
+        assertFalse(reply.contains("Kogi") || reply.contains("Candidate"), reply);
     }
 
-    @Test void aLongPublishedResultIsPagedWithNextAndPrev() {
-        String details = "Candidate A 1,200,345 votes. Candidate B 1,100,222 votes. Candidate C 800,111 votes. "
-            + "Candidate D 400,000 votes. Candidate E 300,000 votes. Declared winner: Candidate A. Declared by the "
-            + "returning officer at the collation centre.";
-        db.published.put("PRESIDENTIAL", new PublishedResult("Presidential 2027", details));
-        flow.start(session);
-        send("4");
-        String first = send("1", "2");
-        assertTrue(first.contains("(1/"), first);
-        assertTrue(first.contains("6. Next"));
-        assertFalse(first.contains("7. Prev"));
-        String second = send("6");
-        assertTrue(second.contains("(2/"));
-        assertTrue(second.contains("7. Prev"));
-        assertEquals(first, send("7"), "Prev returns to the first page");
-        String invalid = send("5");
-        assertTrue(invalid.startsWith("CON Invalid.\nPresidential 2027"));
-        assertFalse(send("7").contains("7. Prev"), "Prev on the first page does nothing but say invalid");
-        String page = send("6");
-        for (int i = 0; i < 10 && page.contains("6. Next"); i++) {
-            assertTrue(visibleLength(page) <= 150, visibleLength(page) + " chars: " + page);
-            page = send("6");
-        }
-        assertFalse(page.contains("6. Next"), "the last page has no Next");
-        assertTrue(page.contains("collation centre."), page);
-        assertTrue(send("6").startsWith("CON Invalid."), "there is no next page after the last one");
-        assertTrue(send("0").startsWith("CON ELECTION RESULTS"));
-    }
-
-    @Test void aPublishedResultWithNoTitleIsNotShown() {
-        db.published.put("SENATORIAL", new PublishedResult("   ", "Some text"));
-        flow.start(session);
-        send("4");
-        assertTrue(send("2", "2").contains("inecelectionresults.ng"));
-    }
-
-    @Test void aResultWithNoDetailsShowsJustTheTitleAndMessyTextIsTidied() {
-        db.published.put("OTHER", new PublishedResult("Bye-election   Result", null));
-        db.published.put("PRESIDENTIAL", new PublishedResult("Result\n\tA", "A   won\nthe unit"));
-        flow.start(session);
-        send("4");
-        assertTrue(send("6", "2").startsWith("CON Bye-election Result\n0. Back"));
-        send("0");
-        assertTrue(send("1", "2").startsWith("CON Result A\nA won the unit"));
-    }
-
-    @Test void ifTheResultCannotBeReadTheUserIsPointedToTheInecPortal() {
+    @Test void publishedResultSaysNotDoneYetEvenWhenTheDatabaseIsDownOrThereIsNoStore() {
         db.failResult = true;
         flow.start(session);
         send("4");
-        String reply = send("1", "2");
-        assertTrue(reply.contains("inecelectionresults.ng"));
-        assertTrue(reply.contains("Presidential Election"));
-    }
-
-    @Test void withNoStoreAtAllTheResultsMenuStillWorks() {
+        assertEquals("CON Presidential Election\nNot done yet.\n0. Back", send("1", "2"));
         flow = new CbmElectionFlow(() -> null);
         flow.start(session);
         send("4");
-        assertTrue(send("3", "2").contains("inecelectionresults.ng"));
+        assertEquals("CON House of Representatives\nNot done yet.\n0. Back", send("3", "2"));
+    }
+
+    @Test void thePublishedResultPageHasNoNextOrPrevAndOtherKeysAreInvalid() {
+        flow.start(session);
+        send("4");
+        send("1", "2");
+        assertTrue(send("6").startsWith("CON Invalid.\nPresidential Election\nNot done yet."));
+        assertTrue(send("7").startsWith("CON Invalid.\nPresidential Election\nNot done yet."));
+        assertTrue(send("0").startsWith("CON ELECTION RESULTS"));
+    }
+
+    // ---- special characters: the phones showed & and apostrophes as strange characters ----
+
+    @Test void aPollingUnitNameWithAnApostropheAndAnAmpersandShowsWithoutThem() {
+        db.addUnit("19/05/05/001", "DALA", "GWALE", "ST. CHARLE'S & CLINIC");
+        flow.start(session);
+        String reply = send("1", "1", "Aminu Bello", "123456", "190505001");
+        assertTrue(reply.contains("ST. CHARLES and CLINIC"), reply);
+        assertFalse(reply.contains("'") || reply.contains("&"), reply);
+    }
+
+    @Test void noScreenInTheModuleShowsAnAmpersandOrAnApostrophe() {
+        db.seed(CbmElectionFlow.STATUS_AUTHORISED);
+        db.addUnit("19/05/05/001", "DALA", "GWALE", "ST. CHARLE'S & CLINIC");
+        int screens = 0;
+        for (String first : new String[] {"1", "2", "3", "4", "5", "6"}) {
+            for (String second : new String[] {"1", "2", "3", "4", "5", "6", "7", "8", "9", "x"}) {
+                flow.clear(session);
+                String[] replies = {flow.start(session), send(first), send(second), send("1"), send("2"), send("6"),
+                    send("7")};
+                for (String reply : replies) {
+                    screens++;
+                    assertFalse(reply.contains("&"), first + " " + second + ": " + reply);
+                    assertFalse(reply.contains("'"), first + " " + second + ": " + reply);
+                }
+            }
+        }
+        assertTrue(screens > 300);
+        // the guidelines read every page of every guideline
+        for (int g = 1; g <= CbmElectionFlow.GUIDES.size(); g++) {
+            flow.clear(session);
+            flow.start(session);
+            String page = send("6", String.valueOf(g));
+            for (int i = 0; i < 8; i++) {
+                assertFalse(page.contains("&") || page.contains("'"), page);
+                if (!page.contains("6. Next")) break;
+                page = send("6");
+            }
+        }
+    }
+
+    @Test void theUnknownCodeAndTheNameAnswersNeverShowTheOldWording() {
+        flow.start(session);
+        String ask = send("1", "1", "Aminu Bello", "123456");
+        assertTrue(ask.contains("1. I do not know my code"), ask);
+        assertFalse(ask.contains("don't"), ask);
+        assertTrue(send("190203999").startsWith("CON That code is not on the INEC list."));
     }
 
     @Test void anyoneCanReadResultsEvenWithoutRegistering() {
@@ -1926,7 +1927,7 @@ class CbmElectionFlowTest {
     }
 
     @Test void everyGuidelineOpensItsOwnTextAndEveryPageFits() {
-        String[] heads = {"Electoral Procedures", "Accreditation & Voting", "Counting & Collation", "Incident Reporting",
+        String[] heads = {"Electoral Procedures", "Accreditation and Voting", "Counting and Collation", "Incident Reporting",
             "Official Result Verification", "INEC Contact Information"};
         flow.start(session);
         send("6");
@@ -2121,7 +2122,7 @@ class CbmElectionFlowTest {
     private static final String[] GOOD = {"1200", "800", "790", "780", "10", "400", "200", "150", "30"};
     private static final String[] FIGURE_LABELS = {"Total registered voters", "Total accredited voters",
         "Total votes cast", "Total valid votes", "Total rejected votes", "APC votes", "ADC votes", "NDC votes",
-        "Other parties' votes"};
+        "Other parties votes"};
     private static final String START_SCREEN =
         "CON Presidential result\nPU: 20/05/03/004\n\n1. Enter the figures\n2. Poll was cancelled\n0. Back";
     private static final String CONFIRM_SCREEN = "CON Confirm Presidential\nReg 1200 Acc 800 Cast 790\n"
@@ -2129,7 +2130,7 @@ class CbmElectionFlowTest {
     private static final String SENT_MESSAGE = "END Submission received.\nRef: CBM-RES1001\n\n"
         + "Dial *7447#, then Check Status, to confirm it and verify what you sent.";
 
-    /** An authorized supervisor opens "Send my unit's result" for the nth election; returns the start screen. */
+    /** An authorized supervisor opens "Send my unit result" for the nth election; returns the start screen. */
     private String startSending(int election) {
         db.seed(CbmElectionFlow.STATUS_AUTHORISED);
         flow.start(session);
@@ -2145,7 +2146,7 @@ class CbmElectionFlowTest {
     @Test void anElectionOffersToSendTheUnitsResultOrShowThePublishedOne() {
         flow.start(session);
         String reply = send("4", "3");
-        assertEquals("CON House of Representatives\n1. Send my unit's result\n2. Published result\n0. Back", reply);
+        assertEquals("CON House of Representatives\n1. Send my unit result\n2. Published result\n0. Back", reply);
         assertTrue(visibleLength(reply) <= 140);
         assertTrue(send("9").startsWith("CON Invalid.\nHouse of Representatives\n1. Send"));
         assertTrue(send("0").startsWith("CON ELECTION RESULTS"));
@@ -2339,7 +2340,7 @@ class CbmElectionFlowTest {
     @Test void figuresThatDoNotAddUpAreShownAndCanBeSentFlagged() {
         startSending(1);
         String problems = typeFigures("1200", "800", "790", "780", "20", "400", "200", "150", "30");
-        assertEquals("CON Figures don't add up:\nValid + rejected = 800, cast = 790\n\n1. Continue anyway\n2. Start again\n0. Back",
+        assertEquals("CON Figures do not add up:\nValid + rejected = 800, cast = 790\n\n1. Continue anyway\n2. Start again\n0. Back",
             problems);
         String confirm = send("1");
         assertTrue(confirm.startsWith("CON Confirm Presidential\nReg 1200 Acc 800 Cast 790\nValid 780 Rej 20\n"), confirm);
@@ -2352,7 +2353,7 @@ class CbmElectionFlowTest {
     @Test void partyVotesThatDoNotAddUpToTheValidVotesAreFlagged() {
         startSending(1);
         String problems = typeFigures("1200", "800", "790", "780", "10", "400", "200", "150", "40");
-        assertEquals("CON Figures don't add up:\nParties + other = 790, valid = 780\n\n1. Continue anyway\n2. Start again\n0. Back",
+        assertEquals("CON Figures do not add up:\nParties + other = 790, valid = 780\n\n1. Continue anyway\n2. Start again\n0. Back",
             problems);
         send("1", "1");
         assertEquals(CbmElectionFlow.FLAG_PARTIES, db.sentResults.get(0).flags());
@@ -2361,7 +2362,7 @@ class CbmElectionFlowTest {
     @Test void bothProblemsAreShownAndBothFlagsAreSaved() {
         startSending(1);
         String problems = typeFigures("1200", "800", "790", "780", "20", "400", "200", "150", "40");
-        assertEquals("CON Figures don't add up:\nValid + rejected = 800, cast = 790\nParties + other = 790, valid = 780\n\n"
+        assertEquals("CON Figures do not add up:\nValid + rejected = 800, cast = 790\nParties + other = 790, valid = 780\n\n"
             + "1. Continue anyway\n2. Start again\n0. Back", problems);
         assertTrue(visibleLength(problems) <= 140, visibleLength(problems) + " chars");
         send("1", "1");
@@ -2371,14 +2372,14 @@ class CbmElectionFlowTest {
     @Test void figuresShortOfTheVotesCastAreFlaggedToo() {
         startSending(1);
         String problems = typeFigures("1200", "800", "790", "780", "5", "400", "200", "150", "30");
-        assertEquals("CON Figures don't add up:\nValid + rejected = 785, cast = 790\n\n1. Continue anyway\n2. Start again\n0. Back",
+        assertEquals("CON Figures do not add up:\nValid + rejected = 785, cast = 790\n\n1. Continue anyway\n2. Start again\n0. Back",
             problems);
     }
 
     @Test void partyVotesShortOfTheValidVotesAreFlaggedToo() {
         startSending(1);
         String problems = typeFigures("1200", "800", "790", "780", "10", "400", "200", "150", "20");
-        assertEquals("CON Figures don't add up:\nParties + other = 770, valid = 780\n\n1. Continue anyway\n2. Start again\n0. Back",
+        assertEquals("CON Figures do not add up:\nParties + other = 770, valid = 780\n\n1. Continue anyway\n2. Start again\n0. Back",
             problems);
     }
 
@@ -2394,10 +2395,10 @@ class CbmElectionFlowTest {
     @Test void theProblemScreenCanStartAgainGoBackOrBeAnsweredWrongly() {
         startSending(1);
         typeFigures("1200", "800", "790", "780", "20", "400", "200", "150", "30");
-        assertTrue(send("5").startsWith("CON Invalid choice.\nFigures don't add up:"));
-        assertTrue(send("0").startsWith("CON Other parties' votes (9/9)"), "back to the last figure");
+        assertTrue(send("5").startsWith("CON Invalid choice.\nFigures do not add up:"));
+        assertTrue(send("0").startsWith("CON Other parties votes (9/9)"), "back to the last figure");
         assertEquals("1200,800,790,780,20,400,200,150", store.get("cbmEsRsA"));
-        assertTrue(send("30").startsWith("CON Figures don't add up:"));
+        assertTrue(send("30").startsWith("CON Figures do not add up:"));
         assertEquals(START_SCREEN, send("2"));
         assertNull(store.get("cbmEsRsA"), "the figures are forgotten");
         assertTrue(db.sentResults.isEmpty());
@@ -2407,7 +2408,7 @@ class CbmElectionFlowTest {
         startSending(1);
         typeFigures("1200", "800", "790", "780", "20", "400", "200", "150", "30");
         send("1");
-        assertTrue(send("0").startsWith("CON Figures don't add up:"), "figures that do not add up go back to the problems");
+        assertTrue(send("0").startsWith("CON Figures do not add up:"), "figures that do not add up go back to the problems");
         send("0");
         send("30");
         send("0");
@@ -2416,7 +2417,7 @@ class CbmElectionFlowTest {
         flow.start(session);
         send("4", "1", "1");
         assertEquals(CONFIRM_SCREEN, typeFigures(GOOD));
-        assertTrue(send("0").startsWith("CON Other parties' votes (9/9)"));
+        assertTrue(send("0").startsWith("CON Other parties votes (9/9)"));
         assertEquals(CONFIRM_SCREEN, send("30"));
         assertTrue(send("7").startsWith("CON Invalid choice.\nReg 1200 Acc 800 Cast 790"));
         assertEquals(START_SCREEN, send("2"));
@@ -2624,7 +2625,6 @@ class CbmElectionFlowTest {
     @Test void everyNewSessionKeyIsInTheDocumentedListAndClearedAtTheEnd() {
         Set<String> allowed = new HashSet<>(Arrays.asList(CbmElectionFlow.SESSION_KEYS));
         db.seed(CbmElectionFlow.STATUS_AUTHORISED);
-        db.published.put("PRESIDENTIAL", new PublishedResult("Result", "Words ".repeat(60)));
         flow.start(session);
         for (String[] path : new String[][] {{"1", "2"}, {"2", "6", "Long queue at the gate"}, {"4", "1", "2", "6"}, {"4", "1", "1", "1", "1200", "800"}, {"4", "2", "1", "2"}, {"6", "2"},
                 {"5"}, {"2", "1", "0830"}}) {

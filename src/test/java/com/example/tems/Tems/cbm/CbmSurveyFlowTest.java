@@ -143,6 +143,21 @@ class CbmSurveyFlowTest {
         assertEquals("CON SURVEYS\n1. Questionnaire\n2. Quick Survey\n0. Back", menu);
     }
 
+    @Test void aQuestionAndItsAnswersWithAnAmpersandOrApostropheShowWithoutThem() {
+        db.add("Jobs & Skills", Arrays.asList(new String[][] {{"Do you rent & farm? It's common.", "Yes & no", "I don't know"}}));
+        String question = startForm("3");
+        assertTrue(question.contains("Do you rent and farm? Its common."), question);
+        assertTrue(question.contains("Yes and no") && question.contains("I dont know"), question);
+        assertFalse(question.contains("&") || question.contains("'"), question);
+    }
+
+    @Test void aFormTitleWithAnAmpersandShowsWithoutIt() {
+        db.add("Jobs & Skills", Arrays.asList(new String[][] {{"Question one?", "Yes", "No"}}));
+        String menu = start();
+        assertTrue(menu.contains("3. Jobs and Skills"), menu);
+        assertFalse(menu.contains("&"), menu);
+    }
+
     @Test void menuHidesClosedFormsAndRenumbers() {
         db.closed.add(1L);
         assertEquals("CON SURVEYS\n1. Quick Survey\n0. Back", start());

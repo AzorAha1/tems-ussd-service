@@ -148,7 +148,7 @@ class CbmActivitiesFlowTest {
     @Test void startShowsTheActivitiesMenu() {
         String reply = start();
         assertEquals("CON 1. Nationwide Tours\n2. State Activities\n3. Upcoming Events\n4. Recent Engagements\n"
-            + "5. Community & Humanitarian\n6. Activity Reports\n0. Back", reply);
+            + "5. Community and Humanitarian\n6. Activity Reports\n0. Back", reply);
         assertFits(reply);
     }
 
@@ -268,6 +268,16 @@ class CbmActivitiesFlowTest {
             send("1"));
     }
 
+    @Test void anActivityNamedWithAnAmpersandOrApostropheShowsWithoutThem() {
+        db.add(CbmActivitiesFlow.COMMUNITY, "Food & Farming drive", null, null, "Women's Hall", "Women's group & youth.");
+        start();
+        assertEquals("CON COMMUNITY AND HUMANITARIAN\n1. Food and Farming drive\n0. Back", send("5"));
+        String detail = send("1");
+        assertTrue(detail.contains("Food and Farming drive"), detail);
+        assertTrue(detail.contains("Womens group and youth."), detail);
+        assertFalse(detail.contains("&") || detail.contains("'"), detail);
+    }
+
     @Test void recentEngagementsCommunityAndReportsEachOpenTheirOwnCategory() {
         db.add(CbmActivitiesFlow.ENGAGEMENT, "Met market women", null, null, null, "Summary text.");
         db.add(CbmActivitiesFlow.COMMUNITY, "Food drive", null, null, null, "Programme text.");
@@ -276,7 +286,7 @@ class CbmActivitiesFlowTest {
         assertEquals("CON RECENT ENGAGEMENTS\n1. Met market women\n0. Back", send("4"));
         assertEquals("CON Met market women\nSummary text.\n0. Back", send("1"));
         send("0", "0");
-        assertEquals("CON COMMUNITY & HUMANITARIAN\n1. Food drive\n0. Back", send("5"));
+        assertEquals("CON COMMUNITY AND HUMANITARIAN\n1. Food drive\n0. Back", send("5"));
         assertEquals("CON Food drive\nProgramme text.\n0. Back", send("1"));
         send("0", "0");
         assertEquals("CON ACTIVITY REPORTS\n1. Q3 report\n0. Back", send("6"));

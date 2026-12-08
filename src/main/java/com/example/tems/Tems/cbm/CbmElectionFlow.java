@@ -17,7 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * City Boy Movement "Election Result Collection" module on *7447#. It is reached from the CBM main menu (option 7).
+ * City Boy Movement "Election Result Collection" module on *7447#. It is reached from the CBM main menu (option 5).
  *
  *   1. Authorized Access      Register as a polling-unit supervisor (saved as PENDING; CBM authorizes it by changing the
  *                             status in the database), or check the authorization status. The supervisor types their
@@ -288,7 +288,7 @@ public final class CbmElectionFlow {
     public String start(Session s) {
         clear(s);
         s.set(FLOW_KEY, S_MENU);
-        return menu(null);
+        return UssdText.plain(menu(null));
     }
 
     public void clear(Session s) {
@@ -297,6 +297,10 @@ public final class CbmElectionFlow {
 
     /** Every keypress after the entry. Returns "CON ...", "END ..." or BACK_TO_CBM. */
     public String handle(Session s, String input) {
+        return UssdText.plain(route(s, input));
+    }
+
+    private String route(Session s, String input) {
         String choice = input == null ? "" : input.trim();
         String state = s.get(FLOW_KEY);
         if (state == null) return start(s);
@@ -777,10 +781,6 @@ public final class CbmElectionFlow {
         new ElectionType("STATE_ASSEMBLY", "State House of Assembly", "State Assembly"),
         new ElectionType("OTHER", "Other Elections", "Other Elections"));
 
-    /** Shown when CBM has published nothing for the election. */
-    private static final String INEC_PORTAL_NOTE =
-        "No result published here yet.\nOfficial results are on INEC's IReV portal:\ninecelectionresults.ng";
-
     private String resultsMenu(Session s, String notice) {
         s.set(FLOW_KEY, S_RESULTS);
         s.set(TEXT_SRC_KEY, null);
@@ -802,21 +802,14 @@ public final class CbmElectionFlow {
         return resultActionScreen(s, Integer.parseInt(choice) - 1, null);
     }
 
-    /** The text of an election's published result, or the pointer to INEC's portal when there is none. */
+    /**
+     * What "Published result" shows. This module is only for supervisors to send the result they see at their own
+     * polling unit, so nothing is published from here yet and the screen says so. (The code that showed a result CBM
+     * had published, or pointed to another website, was taken out on request. Store.publishedResult is still there if
+     * it is ever wanted again.)
+     */
     private String resultText(int index) {
-        ElectionType type = ELECTION_TYPES.get(index);
-        PublishedResult published = null;
-        try {
-            Store store = storeSupplier == null ? null : storeSupplier.get();
-            if (store != null) published = store.publishedResult(type.code());
-        } catch (RuntimeException e) {
-            LOG.warning("cbm_election result_read_failed cause=" + e.getClass().getSimpleName());
-        }
-        if (published == null || published.title() == null || published.title().isBlank()) {
-            return type.label() + "\n" + INEC_PORTAL_NOTE;
-        }
-        String details = clean(published.details());
-        return clean(published.title()) + (details.isEmpty() ? "" : "\n" + details);
+        return ELECTION_TYPES.get(index).label() + "\nNot done yet.";
     }
 
     // ---- Election Results: sending a polling unit result ----
@@ -843,7 +836,7 @@ public final class CbmElectionFlow {
         s.set(FLOW_KEY, S_RES_ACTION);
         s.set(RES_TYPE_KEY, String.valueOf(index));
         return "CON " + (notice == null ? "" : notice + "\n") + ELECTION_TYPES.get(index).label()
-            + "\n1. Send my unit's result\n2. Published result\n0. Back";
+            + "\n1. Send my unit result\n2. Published result\n0. Back";
     }
 
     private String handleResultAction(Session s, String choice) {
@@ -991,7 +984,7 @@ public final class CbmElectionFlow {
         } else if (at < R_FIRST_PARTY + parties.size()) {
             label = parties.get(at - R_FIRST_PARTY) + " votes";
         } else {
-            label = "Other parties' votes";
+            label = "Other parties votes";
             hint = "All other parties together.\n" + hint;
         }
         return "CON " + (notice == null ? "" : notice + "\n") + label + " (" + (at + 1) + "/"
@@ -1079,7 +1072,7 @@ public final class CbmElectionFlow {
         }
         List<String> flags = resultFlags(a, parties.size());
         StringBuilder out = new StringBuilder("CON ").append(notice == null ? "" : notice + "\n")
-            .append("Figures don't add up:");
+            .append("Figures do not add up:");
         if (flags.contains(FLAG_COUNT)) {
             out.append("\nValid + rejected = ").append(a.get(R_VALID) + a.get(R_REJECTED))
                 .append(", cast = ").append(a.get(R_CAST));
@@ -1243,17 +1236,17 @@ public final class CbmElectionFlow {
             "Electoral Procedures\nArrive early with your CBM ID. Observe only: never interfere with INEC officials, "
             + "voters or security agents. Note when materials and officials arrive, and report problems here."),
         new Guide("Accreditation/Voting",
-            "Accreditation & Voting\nVoters are accredited with the BVAS before they vote. Watch that each voter is "
+            "Accreditation and Voting\nVoters are accredited with the BVAS before they vote. Watch that each voter is "
             + "accredited and votes in secret. Note when accreditation and voting start and end."),
         new Guide("Counting/Collation",
-            "Counting & Collation\nVotes are counted openly at the polling unit. The result is announced, recorded on "
-            + "the result sheet and uploaded to INEC's IReV portal, then collated at ward, LGA and state levels."),
+            "Counting and Collation\nVotes are counted openly at the polling unit. The result is announced, recorded on "
+            + "the result sheet and uploaded to the INEC IReV portal, then collated at ward, LGA and state levels."),
         new Guide("Incident Reporting",
             "Incident Reporting\nUse Report Incident for violence, ballot snatching, missing materials and BVAS or "
             + "IReV faults. Be brief and clear. In immediate danger, alert the authorities first (call 112)."),
         new Guide("Result Verification",
             "Official Result Verification\nOnly results declared by INEC are official. View polling unit results on "
-            + "INEC's IReV portal: inecelectionresults.ng. Do not share unverified results."),
+            + "the INEC IReV portal: inecelectionresults.ng. Do not share unverified results."),
         new Guide("INEC Contacts",
             "INEC Contact Information\nCall: 0700-CALL-INEC (0700-2255-4632)\nWeb: inecnigeria.org\n"
             + "Email: iccc@inec.gov.ng"));
@@ -1549,7 +1542,7 @@ public final class CbmElectionFlow {
     }
 
     private String puUnlistedScreen(String notice) {
-        return "CON " + (notice == null ? "That code is not on INEC's list." : notice)
+        return "CON " + (notice == null ? "That code is not on the INEC list." : notice)
             + "\n\n1. Re-enter code\n2. Continue, CBM will check it\n0. Back";
     }
 
@@ -1937,8 +1930,8 @@ public final class CbmElectionFlow {
 
     private String prompt(int index, String notice) {
         Step step = STEPS.get(index);
-        // 1 can never be a polling unit code, so on that question it is free to mean "I don't know my code"
-        String options = step.kind() == Kind.PU_CODE ? "\n\n1. I don't know my code\n0. Back" : "\n\n0. Back";
+        // 1 can never be a polling unit code, so on that question it is free to mean "I do not know my code"
+        String options = step.kind() == Kind.PU_CODE ? "\n\n1. I do not know my code\n0. Back" : "\n\n0. Back";
         return "CON " + (notice == null ? "" : notice + "\n") + step.prompt() + options;
     }
 

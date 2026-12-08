@@ -23,7 +23,7 @@ public final class CbmSurveyDefaults {
             new QuestionDef("What stops you accessing programmes?",
                 List.of("No information", "Registration issues", "Eligibility rules", "Limited places", "Others")),
             new QuestionDef("Area needing urgent action?",
-                List.of("Jobs & Empowerment", "Healthcare", "Education", "Food Security", "Infrastructure")),
+                List.of("Jobs and Empowerment", "Healthcare", "Education", "Food Security", "Infrastructure")),
             new QuestionDef("Most useful assistance?",
                 List.of("Programme info", "Registration guide", "Skills development", "Access to services", "Others")),
             new QuestionDef("Receive info on government programmes?",
@@ -38,5 +38,5 @@ public final class CbmSurveyDefaults {
             new QuestionDef("Service needing urgent attention?",
                 List.of("Employment", "Education", "Healthcare", "Food Security", "Infrastructure")),
             new QuestionDef("Preferred way to get public info?",
-                List.of("SMS", "USSD", "Social Media", "Radio & TV", "Community Centres")))));
+                List.of("SMS", "USSD", "Social Media", "Radio and TV", "Community Centres")))));
 }

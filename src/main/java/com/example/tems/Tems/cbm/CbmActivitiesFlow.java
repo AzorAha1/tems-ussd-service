@@ -115,7 +115,7 @@ public final class CbmActivitiesFlow {
     /** Entry from the CBM main menu: always starts at the Activities menu with a clean state. */
     public String start(Session s) {
         clear(s);
-        return menuState(s, null);
+        return UssdText.plain(menuState(s, null));
     }
 
     public void clear(Session s) {
@@ -124,6 +124,10 @@ public final class CbmActivitiesFlow {
 
     /** Every keypress after the entry. Returns "CON ...", "END ..." or BACK_TO_CBM. */
     public String handle(Session s, String input) {
+        return UssdText.plain(route(s, input));
+    }
+
+    private String route(Session s, String input) {
         String choice = input == null ? "" : input.trim();
         String state = s.get(FLOW_KEY);
         if (state == null) return start(s);
@@ -154,7 +158,7 @@ public final class CbmActivitiesFlow {
             + "2. State Activities\n"
             + "3. Upcoming Events\n"
             + "4. Recent Engagements\n"
-            + "5. Community & Humanitarian\n"
+            + "5. Community and Humanitarian\n"
             + "6. Activity Reports\n"
             + "0. Back";
     }
@@ -475,7 +479,7 @@ public final class CbmActivitiesFlow {
             case STATE:         return cut(clean(state).toUpperCase(Locale.ENGLISH), 16) + " ACTIVITIES";
             case EVENT:         return "UPCOMING EVENTS";
             case ENGAGEMENT:    return "RECENT ENGAGEMENTS";
-            case COMMUNITY:     return "COMMUNITY & HUMANITARIAN";
+            case COMMUNITY:     return "COMMUNITY AND HUMANITARIAN";
             case REPORT:        return "ACTIVITY REPORTS";
             default:            return "ACTIVITIES";
         }
