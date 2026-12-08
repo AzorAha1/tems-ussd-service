@@ -213,7 +213,12 @@ class UssdControllerTest {
         assertTrue(hml("0", "el1").contains("GUIDELINES"));
         assertTrue(hml("0", "el1").contains("ELECTION RESULT COLLECTION"));
         assertTrue(hml("4", "el1").contains("ELECTION RESULTS"));
-        assertTrue(hml("1", "el1").contains("inecelectionresults.ng"));
+        String action = hml("1", "el1");   // Presidential: send my unit's result, or read the published one
+        assertTrue(action.contains("Presidential Election") && action.contains("1. Send my unit's result")
+            && action.contains("2. Published result"), action);
+        assertTrue(hml("0", "el1").contains("ELECTION RESULTS"));
+        assertTrue(hml("1", "el1").contains("2. Published result"));
+        assertTrue(hml("2", "el1").contains("inecelectionresults.ng"));
         assertTrue(hml("0", "el1").contains("ELECTION RESULTS"));
         assertTrue(hml("0", "el1").contains("ELECTION RESULT COLLECTION"));
         assertTrue(hml("1", "el1").contains("AUTHORIZED ACCESS REGISTRATION"));
