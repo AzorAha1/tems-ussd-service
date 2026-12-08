@@ -255,6 +255,8 @@ public class ussdcontroller {
             "cbmElection", "cbmEsStep", "cbmEsCheck", "cbmEsMStatus",
             "cbmEsA0", "cbmEsA1", "cbmEsA2", "cbmEsA3", "cbmEsA4", "cbmEsA5",
             "cbmEsInType", "cbmEsInText", "cbmEsObType", "cbmEsObVal", "cbmEsTxSrc", "cbmEsTxPg", "cbmEsBack",
+            "cbmEsPuMode", "cbmEsPuName", "cbmEsPkSt", "cbmEsPkLg", "cbmEsPkWd", "cbmEsPkPg",
+            "cbmEsRsT", "cbmEsRsA", "cbmEsRsP",
             "cbmSurvey", "cbmSvForm", "cbmSvN", "cbmSvPos", "cbmSvAns",
             "cbmAct", "cbmActCat", "cbmActSt", "cbmActItem", "cbmActPg", "cbmActSp", "cbmActTx", "cbmActBk"
         };
