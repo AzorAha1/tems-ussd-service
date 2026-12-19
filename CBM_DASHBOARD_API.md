@@ -379,3 +379,58 @@ more than one row. Each is its own row: tell them apart with `supervisorReferenc
 - **Sample data:** the JSON above is made-up test data. Real rows have exactly the same shape.
 - The key is checked on every call and wrong keys are logged (with the caller's address, never the key).
   If the key leaks, tell the TEMS owner to change `CBM_DASHBOARD_API_KEY` in Railway and redeploy.
+
+## 8. Phase 3 read-only extensions
+
+These endpoints require the updated TEMS deployment. They use the same base URL, key header, masked-phone setting and `Cache-Control: no-store` behavior as the endpoints above. They do not change USSD data. A dashboard connected to an older deployment must show the extension as unavailable rather than inventing data.
+
+### Hierarchical geography
+
+- `GET /geography/states`
+- `GET /geography/lgas?stateCode=01`
+- `GET /geography/wards?stateCode=01&lgaCode=01`
+
+Codes must be two-digit strings (preserve leading zeros); the parent codes are required for LGAs/wards. Each response has `dataset` and `items`. Items are `{code, name, filterValue}`. `filterValue` is the USSD-compatible canonical state name or cleaned LGA/ward name to pass to the existing `state`, `lga` or `ward` submission filter. Do not send a code to a name filter. Historical names not present in the lookup can still be used as exact text filters.
+
+`dataset` contains `source`, `version`, `totalPollingUnits`, `complete` and `status` (`EMPTY`, `UNVERIFIED`, `VERIFIED`). Default metadata is unverified. The TEMS owner may set `CBM_DASHBOARD_GEOGRAPHY_SOURCE`, `CBM_DASHBOARD_GEOGRAPHY_VERSION`, and `CBM_DASHBOARD_GEOGRAPHY_VERIFIED=true` after verifying the register's import/completeness. A blank/default version or empty register never yields `complete=true`. This setting is an operator assertion, not independent verification by the API.
+
+### Polling-unit register
+
+`GET /polling-units` returns the usual `page`, `size`, `total`, `pages`, `items` envelope plus `dataset`.
+
+Filters: optional `stateCode`, `lgaCode`, `wardCode` (two digits), exact names `state`, `lga`, `ward`, `puCode`, and list `page`/`size`. Filters combine. Each item contains `puCode`, `name`, `state`, `stateCode`, `lga`, `lgaCode`, `ward`, `wardCode`. This is the master register, not a list of submissions. Do not treat an empty/unverified register as zero reporting coverage.
+
+### Grouped submission counts
+
+`GET /submission-counts?resource=results&groupBy=state`
+
+`resource` is `results` (default), `observations` or `reports`. `groupBy` is `state` (default), `lga` or `ward`. Applicable list filters combine; pagination does not limit aggregates. The response contains `resource`, `groupBy`, `total` (matching submitted records), `groups`, `retrievedAt` (UTC), and a scope description.
+
+Each group includes the grouping place and its parent names, plus `submitted`, `flagged`, `cancelled`, and `pollingUnitsReporting` (distinct unit codes in that group). Null/unknown geography remains visible. Counts include flagged/cancelled submissions unless filtered. Multiple supervisors count as separate submitted records. Reporting-unit counts are distinct within each group and must not be blindly summed across conflicting labels. At most 2,000 groups are returned; larger queries return 413 and need narrower filters.
+
+These counts support a submission-activity map. They are not collated votes, party leads or official results.
+
+### Bounded consistent snapshot
+
+`GET /snapshot?resource=results&state=Abia`
+
+The resource and applicable list filters select records. Display `page`/`size` are ignored; the limit is 2,000 selected records. All rows are fetched by **one SELECT** using the same newest-first ordering and JSON field/masking rules as the lists. PostgreSQL provides one consistent view for that read. See [PostgreSQL transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html).
+
+If more than 2,000 records match, the API returns 413 (`{"error":"Snapshot exceeds 2,000 records. Narrow the filters."}`) instead of truncating. The service uses a read-only repeatable-read transaction, with a 15-second JDBC query timeout and 30-second transaction timeout.
+
+The response is:
+
+```text
+{
+  resource,
+  consistency: "single-statement-snapshot",
+  snapshotId,
+  startedAt, completedAt,
+  total, limit: 2000,
+  items: [the normal resource records]
+}
+```
+
+`startedAt`/`completedAt` are a UTC observation interval, not an exact database snapshot timestamp. `snapshotId` labels this returned response; it is not a credential, resumable token or stored export job. Later requests may see later data. The dashboard may create immutable CSV/JSON files from the returned rows while preserving the snapshot provenance.
+
+The existing `source` field is opaque: current persistence can return `SUPERVISOR`, while the earlier examples use `USSD`. Preserve the returned value instead of rejecting other source strings.

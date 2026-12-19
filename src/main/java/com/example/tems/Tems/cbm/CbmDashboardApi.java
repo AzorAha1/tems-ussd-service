@@ -189,6 +189,23 @@ public final class CbmDashboardApi {
             paging);
     }
 
+    /** Match the canonical state spelling already stored by the USSD election flow. */
+    public static String stateFilterValue(String code) { return CbmElectionFlow.stateName(code); }
+
+    /** Shared unpaged selection for aggregate queries; all user values remain bound. */
+    public static String selection(Query query) {
+        return query.sql().substring(0, query.sql().lastIndexOf(" order by created_at desc, id desc limit :limit offset :offset"));
+    }
+
+    public static Query resourceQuery(String resource, Map<String, String> request) {
+        return switch (resource) {
+            case "results" -> resultsQuery(request);
+            case "observations" -> observationsQuery(request);
+            case "reports" -> reportsQuery(request);
+            default -> throw new BadRequestException("resource must be results, observations or reports.");
+        };
+    }
+
     // ---------------------------------------------------------------- the three lists
 
     static final String OBSERVATION_COLUMNS = "reference, observation_type, observation_value, pu_code, state, lga, ward, "
