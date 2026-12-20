@@ -2,7 +2,7 @@ package com.example.tems.Tems.controller;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -42,10 +42,12 @@ public class CbmDashboardController {
     @Value("${cbm.dashboard.show-phone:false}")
     private boolean showPhone = false;
 
+    private final DashboardGeography geography;
     private final CbmDashboardStore service;
 
     @Autowired
-    public CbmDashboardController(CbmDashboardStore service) {
+    public CbmDashboardController(CbmDashboardStore service, DashboardGeography geography) {
+        this.geography = geography;
         this.service = service;
     }
 
@@ -54,7 +56,7 @@ public class CbmDashboardController {
             @RequestParam Map<String, String> params,
             @RequestHeader(value = "X-API-Key", required = false) String key,
             HttpServletRequest request) {
-        return respond("observations", key, request, () -> service.observations(params, showPhone));
+        return respond("observations", key, request, area -> service.observations(area.submissions(params), showPhone));
     }
 
     @GetMapping({"/reports", "/incidents"})
@@ -62,7 +64,7 @@ public class CbmDashboardController {
             @RequestParam Map<String, String> params,
             @RequestHeader(value = "X-API-Key", required = false) String key,
             HttpServletRequest request) {
-        return respond("reports", key, request, () -> service.reports(params, showPhone));
+        return respond("reports", key, request, area -> service.reports(area.submissions(params), showPhone));
     }
 
     @GetMapping("/results")
@@ -70,25 +72,25 @@ public class CbmDashboardController {
             @RequestParam Map<String, String> params,
             @RequestHeader(value = "X-API-Key", required = false) String key,
             HttpServletRequest request) {
-        return respond("results", key, request, () -> service.results(params, showPhone));
+        return respond("results", key, request, area -> service.results(area.submissions(params), showPhone));
     }
 
     @GetMapping("/summary")
     public ResponseEntity<Map<String, Object>> summary(
             @RequestHeader(value = "X-API-Key", required = false) String key,
             HttpServletRequest request) {
-        return respond("summary", key, request, service::summary);
+        return respond("summary", key, request, area -> { area.requireNational(); return service.summary(); });
     }
 
     @GetMapping("/meta")
     public ResponseEntity<Map<String, Object>> meta(
             @RequestHeader(value = "X-API-Key", required = false) String key,
             HttpServletRequest request) {
-        return respond("meta", key, request, CbmDashboardApi::meta);
+        return respond("meta", key, request, area -> CbmDashboardApi.meta());
     }
 
     private ResponseEntity<Map<String, Object>> respond(String what, String key, HttpServletRequest request,
-                                                        Supplier<Map<String, Object>> body) {
+                                                        Function<DashboardGeography.Area, Map<String, Object>> body) {
         CbmDashboardApi.Auth auth = CbmDashboardApi.authorize(apiKey, key);
         if (auth == CbmDashboardApi.Auth.DISABLED) {
             return json(503, error("The dashboard API is not switched on."));
@@ -99,7 +101,11 @@ public class CbmDashboardController {
             return json(401, error("Missing or wrong X-API-Key."));
         }
         try {
-            return json(200, body.get());
+            return json(200, body.apply(geography.verify(apiKey)));
+        } catch (DashboardGeography.Denied e) {
+            return json(403, Map.of("error","Geographic access denied."));
+        } catch (DashboardGeography.Unconfigured e) {
+            return json(503, Map.of("error","Geographic access is not configured."));
         } catch (CbmDashboardApi.BadRequestException e) {
             return json(400, error(e.getMessage()));
         } catch (RuntimeException e) {

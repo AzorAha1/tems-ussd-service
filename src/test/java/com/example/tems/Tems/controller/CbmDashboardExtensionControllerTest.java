@@ -8,7 +8,7 @@ import static org.mockito.Mockito.*;
 class CbmDashboardExtensionControllerTest {
     @Test void everyExtensionRequiresTheServiceKey() throws Exception {
         var service = mock(CbmDashboardExtensionService.class);
-        var controller = new CbmDashboardExtensionController(service);
+        var controller = new CbmDashboardExtensionController(service, DashboardGeographyTest.national());
         assertEquals(503,controller.geography("states",Map.of(),null).getStatusCode().value());
         Field field = controller.getClass().getDeclaredField("apiKey"); field.setAccessible(true);
         field.set(controller,"0123456789abcdef0123456789abcdef");

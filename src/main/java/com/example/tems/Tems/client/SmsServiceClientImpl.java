@@ -33,7 +33,9 @@ public class SmsServiceClientImpl implements SmsServiceClient {
             "module", req.module()
         );
 
-        return sendWithRetry(body, correlationId, req.refId(), 0);
+        // A timeout can follow provider acceptance. Do not replay a broadcast request.
+        return sendWithRetry(body, correlationId, req.refId(),
+            "CBM_BROADCAST".equals(req.module()) ? config.getMaxRetries() : 0);
     }
 
     private SmsSendResponse sendWithRetry(Map<String, Object> body, String correlationId, String refId, int attempt) {
@@ -53,6 +55,14 @@ public class SmsServiceClientImpl implements SmsServiceClient {
             System.out.println("SMS dispatch " + (success ? "OK" : "FAILED")
                 + " refId=" + refId + " correlationId=" + correlationId);
 
+            if ("CBM_BROADCAST".equals(body.get("module")) && success) {
+                boolean simulated = Boolean.TRUE.equals(response.get("simulated"));
+                if (!(response.get("data") instanceof Map data)
+                        || !((simulated ? "SUBMITTED_SIMULATED" : "SUBMITTED").equals(data.get("status")))
+                        || !refId.equals(data.get("requestId")))
+                    return new SmsSendResponse(false, 200, "UNKNOWN", null, correlationId);
+                if (simulated) return new SmsSendResponse(true, 200, "SIMULATED", providerMessageId, correlationId);
+            }
             return new SmsSendResponse(success, 200, "OK", providerMessageId, correlationId);
 
         } catch (WebClientResponseException e) {

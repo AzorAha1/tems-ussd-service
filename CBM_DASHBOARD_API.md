@@ -4,7 +4,7 @@ Read-only endpoints for the election data the supervisors send by USSD (`*7447#`
 Three lists match the three submenus: **Observations**, **Report Incident** and **Election Results**.
 Plus a summary (the numbers for the dashboard tiles) and a meta call (the lists for the filter dropdowns).
 
-All calls are `GET` and return JSON. Nothing can be changed through this API.
+Election data calls use `GET` and return JSON. Section 9 covers the separate SMS broadcast operations.
 
 ## 1. Base URL and key
 
@@ -12,9 +12,16 @@ Base URL: the TEMS service on Railway, then `/api/v1/cbm/election`
 
     https://<the-tems-railway-domain>/api/v1/cbm/election
 
-Every call must send the key in a header:
+Every call requires both server-only headers:
 
     X-API-Key: <the key>
+    X-CBM-Geography: <short-lived signed area>
+
+Configure the same independent random `CBM_DASHBOARD_GEO_SECRET` (at least 32 characters) on the dashboard and TEMS. Deploy both updates together. API-key-only clients will be denied. Keep both clocks synchronized. Never log the headers.
+
+Next.js derives the area from the authenticated session and signs an HS256 JWT with audience `tems-cbm-geography`, issue time and a 60-second expiry. The `area` claim is `national` (no location), `state` (state name), or `lga` (state and LGA names). The token carries no account identity or role. TEMS trusts the signing server to assign geography.
+
+TEMS applies mandatory names to submissions, counts and snapshots before querying. It resolves unique parent codes for register entries and restricts lookup choices. Conflicting geography is denied. Only national scope can read the global summary. Coordinators use filtered submission counts. Register dataset metadata and fixed filter definitions remain global.
 
 - The key goes in the **header only**. A key in the web address is ignored.
 - The key is a secret. Call this API **from the dashboard's server (backend)**, never from the browser,
@@ -26,7 +33,8 @@ Every call must send the key in a header:
 | 200 | OK |
 | 400 | A filter is wrong, e.g. `page=abc`. The `error` text says which. |
 | 401 | `X-API-Key` missing or wrong |
-| 503 | The API is switched off because no key (or a key under 24 characters) is set on the server |
+| 403 | Missing, invalid or expired geography token, conflicting area, or national summary requested outside national scope |
+| 503 | API key or geographic secret unavailable or misconfigured |
 | 500 | The data could not be read. Try again; tell the TEMS owner if it keeps happening. |
 
 Errors look like `{"error": "Missing or wrong X-API-Key."}`.
@@ -66,14 +74,14 @@ Every list answers with `page`, `size`, `total` (all matching rows), `pages` and
 
 ### Example calls
 
-    curl -H "X-API-Key: $KEY" "https://<domain>/api/v1/cbm/election/observations?size=20"
+    curl -H "X-API-Key: $KEY" -H "X-CBM-Geography: $SCOPE" "https://<domain>/api/v1/cbm/election/observations?size=20"
 
-    curl -H "X-API-Key: $KEY" --get "https://<domain>/api/v1/cbm/election/reports" \
+    curl -H "X-API-Key: $KEY" -H "X-CBM-Geography: $SCOPE" --get "https://<domain>/api/v1/cbm/election/reports" \
          --data-urlencode "type=BVAS Fault" --data-urlencode "state=Abia"
 
-    curl -H "X-API-Key: $KEY" "https://<domain>/api/v1/cbm/election/results?electionType=PRESIDENTIAL&flagged=true&from=2026-12-08&to=2026-12-09"
+    curl -H "X-API-Key: $KEY" -H "X-CBM-Geography: $SCOPE" "https://<domain>/api/v1/cbm/election/results?electionType=PRESIDENTIAL&flagged=true&from=2026-12-08&to=2026-12-09"
 
-    curl -H "X-API-Key: $KEY" "https://<domain>/api/v1/cbm/election/summary"
+    curl -H "X-API-Key: $KEY" -H "X-CBM-Geography: $SCOPE" "https://<domain>/api/v1/cbm/election/summary"
 
 To read everything, loop `page=1,2,3...` until `page > pages`.
 
@@ -382,7 +390,7 @@ more than one row. Each is its own row: tell them apart with `supervisorReferenc
 
 ## 8. Phase 3 read-only extensions
 
-These endpoints require the updated TEMS deployment. They use the same base URL, key header, masked-phone setting and `Cache-Control: no-store` behavior as the endpoints above. They do not change USSD data. A dashboard connected to an older deployment must show the extension as unavailable rather than inventing data.
+These endpoints require the updated TEMS deployment. They use the same base URL, required headers, masked-phone setting and `Cache-Control: no-store` behavior as the endpoints above. They do not change USSD data. A dashboard connected to an older deployment must show the extension as unavailable rather than inventing data.
 
 ### Hierarchical geography
 
@@ -434,3 +442,13 @@ The response is:
 `startedAt`/`completedAt` are a UTC observation interval, not an exact database snapshot timestamp. `snapshotId` labels this returned response; it is not a credential, resumable token or stored export job. Later requests may see later data. The dashboard may create immutable CSV/JSON files from the returned rows while preserving the snapshot provenance.
 
 The existing `source` field is opaque: current persistence can return `SUPERVISOR`, while the earlier examples use `USSD`. Preserve the returned value instead of rejecting other source strings.
+
+## 9. Supervisor SMS broadcasts
+
+The three POST operations under `/api/v1/cbm/election/sms` are separate from the read-only election endpoints. They require the usual API key and signed geographic scope plus `X-CBM-Broadcast-Key` matching `CBM_SMS_BROADCAST_KEY` (32+ characters). The dashboard authenticates the operator, authorizes broadcast access and supplies the Better Auth user ID in `actor`. Only the dashboard server should hold these credentials.
+
+- `POST /sms/preview` accepts `actor`, `state`, optional `lga` and `ward`, and `message`. A ward requires an LGA. It selects AUTHORISED supervisors using exact case-insensitive location names and deduplicates normalized phone numbers. It returns the review ID, message, area and count. No phone numbers are returned.
+- `POST /sms/send` accepts `actor`, reviewed `id` and `state`. It locks the draft and queues the immutable message once. Repeating the same confirmation cannot enqueue it twice. A changed recipient list, invalid draft or expired review returns 409. Review a new draft before proceeding.
+- `POST /sms/history` accepts `actor` and returns up to ten confirmed broadcasts in the operator's current scope with UTC epoch milliseconds and aggregated outcomes.
+
+Install [db/cbm-sms.sql](db/cbm-sms.sql) before enabling the key. The scheduled worker claims up to 25 pending rows per pass and sends through SmsServiceClient to `tems-sms-service` at `POST /api/sms/send`. A changed number, revoked status or move outside the area skips that recipient. Confirmed jobs survive restarts. Pending jobs resume when the worker is enabled. A claim interrupted for three minutes becomes unknown and is never automatically replayed. Submitted indicates service acceptance. Confirm handset delivery separately. Expired unconfirmed drafts are removed by the worker. Confirmed records remain until removed by the operator's retention process.

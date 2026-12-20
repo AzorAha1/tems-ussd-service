@@ -51,7 +51,7 @@ class CbmDashboardControllerTest {
     }
 
     private final FakeStore store = new FakeStore();
-    private final CbmDashboardController controller = new CbmDashboardController(store);
+    private final CbmDashboardController controller = new CbmDashboardController(store, DashboardGeographyTest.national());
 
     private static void set(Object target, String field, Object value) throws Exception {
         Field f = target.getClass().getDeclaredField(field);
